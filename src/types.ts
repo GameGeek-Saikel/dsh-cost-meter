@@ -445,19 +445,24 @@ export interface SubagentCost {
   sessionId: string
   /**
    * The durable direct parent: the root conversation for a top-level
-   * subagent, or another subagent for a nested delegation. Absent only for a
-   * row the runtime ownership fallback discovered.
+   * subagent, or another subagent for a nested delegation.
    */
   parentId?: string
   /**
    * Edge distance from the requested conversation (direct children are `1`),
-   * as recorded by the durable session lineage. `-1` marks a row discovered
-   * through the live agent registry, whose runtime relation states no
-   * root-relative distance.
+   * as recorded by the durable session lineage. A row discovered through the
+   * live agent registry fallback carries the same distance, computed from the
+   * durable `parentSession` chain.
    */
   depth: number
   /** The child's durable creation label, when its descriptor carries one. */
   label?: string
+  /**
+   * Whether the child's Agent is inside a turn right now. The browser polls
+   * the route faster while any row is active, so running subagents show up
+   * within seconds instead of on the next idle-minute poll.
+   */
+  active?: boolean
   /** The subagent's anchored totals (no ledger yet → the row is omitted). */
   totals: SessionCostTotals
 }

@@ -19,10 +19,11 @@
  *    session at all, which is exactly the case where counting only resident
  *    children reported zero subagents for a conversation full of them.
  *
- * The runtime ownership walk over the live agent registry (`agents.isOwnedBy`
- * + `agents.list`) remains as a fallback for a deployment that mounts no
- * `subagents` service; entries it contributes carry `depth: -1` because the
- * runtime relation knows no root-relative distance.
+ * The runtime fallback for a deployment that mounts no `subagents` service
+ * walks the live agent registry by the durable `parentSession` lineage every
+ * session header records. It does not use `agents.isOwnedBy`: DSH 0.2.1-rc.3
+ * removed that method, and calling it made the whole route answer "no
+ * subagents" whenever a live agent outside the durable listing existed.
  *
  * @module @gamegeek-saikel/dsh-cost-meter/subagent-cost
  */
@@ -31,11 +32,21 @@ import type { Session, SessionEvent, SessionHeader } from '@deepseek-ai/dsh-sess
 import type { ProjectionSnapshot } from '@deepseek-ai/dsh-session-projection'
 import type { SessionCostTotals, SubagentCost } from './types.ts'
 
-/** The subset of the agents service the fallback walk needs. */
+/** One live agent as the fallback walk needs it. */
+export interface SubagentAgent {
+  readonly session: Session
+  /** Current lifecycle state; `running` while the Agent is inside a turn. */
+  readonly status?: string
+}
+
+/**
+ * The subset of the agents service the fallback walk needs. Membership comes
+ * from each Session's `parentSession` header, not from a runtime ownership
+ * query: DSH 0.2.1-rc.3 removed `AgentRegistry.isOwnedBy()`.
+ */
 export interface SubagentAgentsService {
-  get(id: string): { session: Session } | undefined
-  isOwnedBy(id: string, owner: { session: Session }): boolean
-  list(): { session: Session }[]
+  get(id: string): SubagentAgent | undefined
+  list(): SubagentAgent[]
 }
 
 /** The subset of the sessions service the aggregation needs. */
@@ -82,6 +93,10 @@ interface SubagentDescendantEntry {
   readonly kind: 'child' | 'diagnostic'
   readonly id: unknown
   readonly label?: string
+  /** The child's own name (DSH catalog version 3 and later). */
+  readonly name?: string
+  /** Slash-separated names from the requested root, when known. */
+  readonly path?: string
   readonly parentId?: unknown
   readonly depth?: number
 }
@@ -212,6 +227,8 @@ function liveSessionsById(sessions: SubagentSessionsService): Map<string, Sessio
  * @param projections - the sessionProjections service.
  * @param projectionKey - the currency-specific ledger key.
  * @param query - the session query service (cold-ledger source), when mounted.
+ * @param agents - the agents service, read for each child's running state;
+ *   omitted rows carry no `active` flag.
  * @returns one entry per descendant that has a ledger.
  * @throws whatever the listing throws; the caller decides the fallback.
  */
@@ -222,6 +239,7 @@ async function collectDurableSubagentCosts(
   projections: SubagentProjectionsService,
   projectionKey: 'sessionCost' | 'sessionCostUsd',
   query: SubagentQueryService | undefined,
+  agents: SubagentAgentsService | undefined,
 ): Promise<SubagentCost[]> {
   const entries = await subagents.listDescendants(rootSessionId)
   if (entries.length === 0) return []
@@ -249,11 +267,13 @@ async function collectDurableSubagentCosts(
     }
     if (totals === undefined) continue
 
+    const label = entryLabel(entry)
     result.push({
       sessionId,
       ...(entry.parentId === undefined ? {} : { parentId: String(entry.parentId) }),
       depth: entry.depth ?? 1,
-      ...(entry.label === undefined ? {} : { label: entry.label }),
+      ...(label === undefined ? {} : { label }),
+      ...(agents?.get(sessionId)?.status === 'running' ? { active: true } : {}),
       totals,
     })
   }
@@ -261,9 +281,21 @@ async function collectDurableSubagentCosts(
 }
 
 /**
- * Walk the live runtime ownership tree (breadth-first) for deployments that
- * mount no subagents service. Rows the durable listing already covered are
- * skipped by id.
+ * The display label of one durable row: the catalog label when it carries
+ * one, otherwise the root-relative name path, otherwise the child's own name.
+ * @param entry - one durable descendant row.
+ * @returns the label, or undefined when the row carries no naming fact.
+ */
+function entryLabel(entry: SubagentDescendantEntry): string | undefined {
+  return entry.label ?? entry.path ?? entry.name
+}
+
+/**
+ * Walk the live agent registry by durable parent lineage (breadth-first) for
+ * deployments that mount no subagents service. Only sessions classified
+ * `origin: 'subagent'` join the walk, so an ordinary fork that also records
+ * `parentSession` or an unrelated live conversation never enters the totals.
+ * Rows the durable listing already served are traversed but not reported twice.
  * @param rootSessionId - the root conversation's session id.
  * @param agents - the agents service (live registry).
  * @param sessions - the sessions service.
@@ -283,20 +315,42 @@ function collectRuntimeSubagentCosts(
   const rootAgent = agents.get(rootSessionId)
   if (rootAgent === undefined) return []
 
+  const childrenOf = new Map<string, SubagentAgent[]>()
+  for (const agent of agents.list()) {
+    const session = agent.session
+    if (session === undefined) continue
+    if (session.header.origin !== 'subagent') continue
+    const parentId = session.header.parentSession
+    if (parentId === undefined) continue
+    const key = String(parentId)
+    const siblings = childrenOf.get(key)
+    if (siblings === undefined) childrenOf.set(key, [agent])
+    else siblings.push(agent)
+  }
+
   const result: SubagentCost[] = []
-  const seen = new Set<string>([rootSessionId, ...already])
-  const queue: { session: Session }[] = [rootAgent]
+  const queued = new Set<string>([rootSessionId])
+  const queue: { id: string; depth: number }[] = [{ id: rootSessionId, depth: 0 }]
   while (queue.length > 0) {
     const parent = queue.shift()!
-    for (const candidate of agents.list()) {
-      const candidateId = String(candidate.session.id)
-      if (seen.has(candidateId)) continue
-      if (!agents.isOwnedBy(candidateId, parent)) continue
-      seen.add(candidateId)
-      queue.push(candidate)
-      const totals = liveTotalsOf(sessions.get(candidateId), projections, projectionKey)
+    for (const agent of childrenOf.get(parent.id) ?? []) {
+      const session = agent.session
+      const sessionId = String(session.id)
+      if (queued.has(sessionId)) continue
+      queued.add(sessionId)
+      const depth = parent.depth + 1
+      queue.push({ id: sessionId, depth })
+      // A durable row already reports this child; only its descendants are new.
+      if (already.has(sessionId)) continue
+      const totals = liveTotalsOf(sessions.get(sessionId) ?? session, projections, projectionKey)
       if (totals === undefined) continue
-      result.push({ sessionId: candidateId, depth: -1, totals })
+      result.push({
+        sessionId,
+        parentId: parent.id,
+        depth,
+        ...(agent.status === 'running' ? { active: true } : {}),
+        totals,
+      })
     }
   }
   return result
@@ -330,7 +384,7 @@ export async function collectSubagentCosts(
   let durable: SubagentCost[] = []
   if (subagents !== undefined) {
     try {
-      durable = await collectDurableSubagentCosts(rootSessionId, subagents, sessions, projections, projectionKey, query)
+      durable = await collectDurableSubagentCosts(rootSessionId, subagents, sessions, projections, projectionKey, query, agents)
     } catch {
       // A listing failure (no session query, a cancelled read, corrupt log)
       // must not hide the subagents the live registry can still prove.
@@ -339,7 +393,16 @@ export async function collectSubagentCosts(
   }
   if (agents === undefined) return durable
   const already = new Set(durable.map(entry => entry.sessionId))
-  return [...durable, ...collectRuntimeSubagentCosts(rootSessionId, agents, sessions, projections, projectionKey, already)]
+  let runtime: SubagentCost[] = []
+  try {
+    runtime = collectRuntimeSubagentCosts(rootSessionId, agents, sessions, projections, projectionKey, already)
+  } catch {
+    // The durable listing stays authoritative: a registry walk that cannot
+    // answer (an unmounted or changed agents service) must never discard the
+    // rows the listing already proved.
+    runtime = []
+  }
+  return [...durable, ...runtime]
 }
 
 /** Sum several totals into one (empty list → the zero totals). */

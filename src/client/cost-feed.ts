@@ -13,6 +13,9 @@
  * The feed collapses them into one request per interval per key and makes
  * recovery explicit:
  *
+ * - the idle cadence is a minute, but a running conversation or a payload with
+ *   an active subagent switches to {@link ACTIVE_REFRESH_MS}, so subagent
+ *   ledgers move within seconds while work is in flight;
  * - every request carries an abort deadline, so a stalled transport cannot
  *   leave the surface waiting forever;
  * - a failure retries after {@link RETRY_MS} rather than a whole minute, and a
@@ -25,13 +28,19 @@
  * @module @gamegeek-saikel/dsh-cost-meter/client/cost-feed
  */
 
-import { useCallback, useMemo, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
 import type { ConversationCostResponse, Currency } from '../types.ts'
 
 /** Host route serving the balance snapshot and the pricebook view. */
 export const ENDPOINT = '/cost-meter'
 /** Polling interval in milliseconds. */
 export const REFRESH_MS = 60_000
+/**
+ * Fast polling interval used while the conversation is running or the last
+ * payload reported an active subagent. Subagent ledgers only move while work
+ * is in flight, so a minute of latency there reads as "the numbers are stuck".
+ */
+export const ACTIVE_REFRESH_MS = 4_000
 /** Retry delay after a failed poll, in milliseconds. */
 export const RETRY_MS = 5_000
 /** Per-request abort deadline, in milliseconds. */
@@ -61,6 +70,8 @@ interface Feed {
   readonly endpoint: string
   state: CostFeedState
   readonly listeners: Set<() => void>
+  /** Tokens of surfaces that currently report active work. */
+  readonly activity: Set<object>
   timer: ReturnType<typeof setTimeout> | undefined
   controller: AbortController | undefined
   inflight: boolean
@@ -98,6 +109,31 @@ function schedule(feed: Feed, delay: number): void {
   }, delay)
 }
 
+/** Whether the last payload reported at least one subagent inside a turn. */
+function responseActive(feed: Feed): boolean {
+  const rows = feed.state.response?.subagents
+  return rows !== undefined && rows.some(entry => entry.active === true)
+}
+
+/** The next poll delay: fast while work is in flight, the idle minute otherwise. */
+function delayOf(feed: Feed): number {
+  return feed.activity.size > 0 || responseActive(feed) ? ACTIVE_REFRESH_MS : REFRESH_MS
+}
+
+/**
+ * Register one surface as observing active work, reloading immediately and
+ * switching to the fast cadence. The returned disposer also reloads, so the
+ * final subagent totals of a just-finished turn land at once.
+ */
+function joinActivity(feed: Feed, token: object): () => void {
+  feed.activity.add(token)
+  feed.reload()
+  return () => {
+    feed.activity.delete(token)
+    if (feed.listeners.size > 0) feed.reload()
+  }
+}
+
 /** One poll: fetch, publish, and schedule the next attempt. */
 async function load(feed: Feed): Promise<void> {
   if (feed.inflight) return
@@ -111,7 +147,7 @@ async function load(feed: Feed): Promise<void> {
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
     const data = await response.json() as ConversationCostResponse
     update(feed, { response: data, failed: false, error: null })
-    if (feed.listeners.size > 0) schedule(feed, REFRESH_MS)
+    if (feed.listeners.size > 0) schedule(feed, delayOf(feed))
   } catch (error) {
     update(feed, {
       failed: true,
@@ -133,6 +169,7 @@ function stop(feed: Feed): void {
   }
   feed.controller?.abort()
   feed.controller = undefined
+  feed.activity.clear()
 }
 
 let wakeListenersAttached = false
@@ -167,6 +204,7 @@ function createFeed(sessionId: string | undefined, currency: Currency): Feed {
     endpoint: endpointOf(sessionId, currency),
     state: EMPTY_STATE,
     listeners: new Set(),
+    activity: new Set(),
     timer: undefined,
     controller: undefined,
     inflight: false,
@@ -182,7 +220,7 @@ function createFeed(sessionId: string | undefined, currency: Currency): Feed {
     if (feed.listeners.size === 1) {
       ensureWakeListeners()
       if (feed.state.response !== null && Date.now() - feed.lastAttemptAt < REFRESH_MS) {
-        schedule(feed, REFRESH_MS - (Date.now() - feed.lastAttemptAt))
+        schedule(feed, Math.max(0, delayOf(feed) - (Date.now() - feed.lastAttemptAt)))
       } else {
         void load(feed)
       }
@@ -228,7 +266,7 @@ export function publishCostFeed(response: ConversationCostResponse, currency: Cu
   const feed = feeds.get(`${sessionId ?? ''}|${currency}`)
   if (feed === undefined) return
   update(feed, { response, failed: false, error: null })
-  schedule(feed, REFRESH_MS)
+  schedule(feed, delayOf(feed))
 }
 
 /**
@@ -245,14 +283,20 @@ export function resetCostFeed(): void {
  * session disables the feed (the surface asks for no data at all).
  * @param sessionId - the session to aggregate, `undefined` for the session-less view, `null` to opt out.
  * @param currency - display/pricing currency.
+ * @param running - whether the session is inside a turn; active work polls fast.
  * @returns the current payload state plus a manual reload.
  */
-export function useCostFeed(sessionId: string | null | undefined, currency: Currency): CostFeedValue {
+export function useCostFeed(sessionId: string | null | undefined, currency: Currency, running = false): CostFeedValue {
   const enabled = sessionId !== null
   const feed = useMemo(
     () => (enabled ? feedFor(sessionId ?? undefined, currency) : undefined),
     [enabled, sessionId, currency],
   )
+  const activityToken = useMemo(() => ({}), [])
+  useEffect(() => {
+    if (feed === undefined || !running) return
+    return joinActivity(feed, activityToken)
+  }, [feed, activityToken, running])
   const subscribe = useCallback(
     (listener: () => void) => (feed === undefined ? () => {} : feed.subscribe(listener)),
     [feed],
@@ -263,4 +307,9 @@ export function useCostFeed(sessionId: string | null | undefined, currency: Curr
     feed?.reload()
   }, [feed])
   return { ...state, reload }
+}
+
+/** Selector for the session snapshot's running flag. */
+export function runningOf(snapshot: { running: boolean }): boolean {
+  return snapshot.running
 }

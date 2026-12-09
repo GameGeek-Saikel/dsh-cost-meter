@@ -2,7 +2,7 @@
  * Composer-dock readout: the current session's anchored spend (the
  * `sessionCost` projection — price-snapshot-anchored, never recomputed at
  * current prices) plus the DeepSeek account balance (host `/cost-meter` route),
- * read from the shared minute-polled feed in `cost-feed.ts`.
+ * read from the shared polled feed in `cost-feed.ts` (fast while work is live).
  *
  * Presentation copies the shipped dock readout (`StatsPills` in ui-chat): a
  * single capsule holding an icon plus a label whose parts are joined by the
@@ -22,11 +22,12 @@ import {
   useDismissOnOutsidePointer,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { UseProjection } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { BalanceSnapshot, SessionCostProjection } from '../types.ts'
 import { useAnchorStyle } from './anchor-name.ts'
-import { useCostFeed } from './cost-feed.ts'
+import { runningOf, useCostFeed } from './cost-feed.ts'
 import { costLookupFor } from './cost-math.ts'
 import { currencySymbol, displayCurrency, formatMoney, formatTime } from './format.ts'
 import css from './SessionCostLine.module.css'
@@ -39,6 +40,8 @@ export { ENDPOINT, REFRESH_MS } from './cost-feed.ts'
 export type CostLocale = PropsLocale<'cost-meter'>['t']
 
 export interface SessionCostLineProps {
+  /** Current Session lifecycle; present in the slot, optional in tests. */
+  useSession?: SnapshotSelectorHook<SessionSnapshot>
   useProjection: UseProjection
   sessionId: string
   t: CostLocale
@@ -92,12 +95,14 @@ export function costDetail(cost: SessionCostProjection | undefined, model: strin
   return rows
 }
 
-export const SessionCostLine = memo(function SessionCostLine({ useProjection, sessionId, t }: SessionCostLineProps) {
+export const SessionCostLine = memo(function SessionCostLine({ useSession, useProjection, sessionId, t }: SessionCostLineProps) {
   const currency = displayCurrency(t as (key: string, params?: Record<string, string>) => string)
+  const useRunningSession: SnapshotSelectorHook<SessionSnapshot> = useSession ?? (() => false as never)
+  const running = useRunningSession(runningOf)
   const costCny = useProjection('sessionCost')
   const costUsd = useProjection('sessionCostUsd')
   const cost = currency === 'USD' ? costUsd : costCny
-  const { response, failed } = useCostFeed(sessionId, currency)
+  const { response, failed } = useCostFeed(sessionId, currency, running)
   const [open, setOpen] = useState(false)
   const rootRef = useRef<HTMLSpanElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)

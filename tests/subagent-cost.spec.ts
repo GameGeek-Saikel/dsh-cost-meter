@@ -1,7 +1,7 @@
 /**
  * Subagent aggregation coverage: the durable session-backed tree
  * (`subagents.listDescendants`: nested delegation, settled children, cold
- * sessions, live-preferred dedupe), the runtime ownership walk that backs a
+ * sessions, live-preferred dedupe), the live-agent fallback that backs a
  * deployment without a subagents service, and the totals summation.
  */
 
@@ -21,32 +21,57 @@ const ZERO: SessionCostTotals = { uncachedCost: 0, cacheReadCost: 0, outputCost:
 const TOTALS_A: SessionCostTotals = { uncachedCost: 1, cacheReadCost: 0.1, outputCost: 2, cost: 3.1, pricedSteps: 2, unpricedSteps: 0, steps: 2, webCost: 0.01, searchRequests: 2, fetchRequests: 0 }
 const TOTALS_B: SessionCostTotals = { uncachedCost: 0.5, cacheReadCost: 0, outputCost: 1, cost: 1.5, pricedSteps: 1, unpricedSteps: 0, steps: 1, webCost: 0.005, searchRequests: 1, fetchRequests: 0 }
 
-interface FakeSession { id: string }
+interface FakeSession {
+  id: string
+  header: { origin?: 'subagent' | 'side'; parentSession?: string }
+}
 
-/** Build a fake agent tree (parents → children) plus per-session ledgers. */
+/**
+ * Build a fake live agent tree plus per-session ledgers. The fallback reads
+ * the durable lineage every Session header records (`origin` +
+ * `parentSession`), matching DSH 0.2.1-rc.3 and later; it never asks the
+ * registry for ownership.
+ */
 function makeTree(
   parents: Record<string, string[]>,
   ledgers: Record<string, SessionCostTotals>,
+  extras: string[] = [],
 ): {
   agents: SubagentAgentsService
   sessions: SubagentSessionsService
   projections: SubagentProjectionsService
 } {
+  const sessionOf = new Map<string, FakeSession>()
+  const makeSession = (id: string, parentSession?: string): FakeSession => {
+    const session: FakeSession = {
+      id,
+      header: parentSession === undefined ? {} : { origin: 'subagent', parentSession },
+    }
+    sessionOf.set(id, session)
+    return session
+  }
+  const roots = Object.keys(parents)
   const agents = new Map<string, { session: FakeSession }>()
-  const ownerOf = new Map<string, { session: FakeSession }>()
-  // Create every agent once, then wire ownership with the SAME objects.
-  const ids = new Set([...Object.keys(parents), ...Object.values(parents).flat()])
-  for (const id of ids) agents.set(id, { session: { id } })
+  for (const id of [...roots, ...Object.values(parents).flat()]) {
+    if (!agents.has(id)) agents.set(id, { session: makeSession(id) })
+  }
   for (const [parent, children] of Object.entries(parents)) {
-    const parentAgent = agents.get(parent)!
-    for (const child of children) ownerOf.set(child, parentAgent)
+    for (const child of children) {
+      agents.set(child, { session: makeSession(child, parent) })
+    }
+  }
+  // Ordinary live Agents of other conversations: they carry no `origin` and
+  // belong to no tree below the root under test.
+  for (const id of extras) {
+    agents.set(id, { session: makeSession(id) })
   }
   const sessions = new Map<string, FakeSession>()
-  for (const id of Object.keys(ledgers)) sessions.set(id, { id })
+  for (const id of Object.keys(ledgers)) {
+    sessions.set(id, sessionOf.get(id) ?? makeSession(id))
+  }
   return {
     agents: {
       get: (id: string) => agents.get(id) as unknown,
-      isOwnedBy: (id: string, owner: { session: unknown }) => ownerOf.get(id) === owner,
       list: () => [...agents.values()] as unknown,
     },
     sessions: {
@@ -186,7 +211,7 @@ describe('collectSubagentCosts — durable session-backed tree', () => {
   })
 })
 
-describe('collectSubagentCosts — runtime ownership fallback', () => {
+describe('collectSubagentCosts — live-agent fallback', () => {
   it('collects one-level children with their totals', async () => {
     const { agents, sessions, projections } = makeTree(
       { root: ['child-a', 'child-b'] },
@@ -196,8 +221,9 @@ describe('collectSubagentCosts — runtime ownership fallback', () => {
     expect(result).toHaveLength(2)
     expect(result.map(entry => entry.sessionId).sort()).toEqual(['child-a', 'child-b'])
     expect(result.find(entry => entry.sessionId === 'child-a')?.totals.cost).toBeCloseTo(3.1)
-    // The runtime relation states no root-relative distance.
-    expect(result.every(entry => entry.depth === -1)).toBe(true)
+    // Distance comes from the durable parentSession chain, so nested rows indent.
+    expect(result.every(entry => entry.depth === 1)).toBe(true)
+    expect(result.every(entry => entry.parentId === 'root')).toBe(true)
   })
 
   it('walks multi-level delegation chains (grandchildren included)', async () => {
@@ -208,12 +234,26 @@ describe('collectSubagentCosts — runtime ownership fallback', () => {
     const result = await collectSubagentCosts('root', agents, sessions, projections)
     expect(result).toHaveLength(2)
     expect(result.map(entry => entry.sessionId).sort()).toEqual(['child-a', 'grandchild'])
+    expect(result.map(entry => entry.depth).sort()).toEqual([1, 2])
   })
 
   it('returns empty for an unknown root or no live descendants', async () => {
     const { agents, sessions, projections } = makeTree({ root: [] }, {})
     expect(await collectSubagentCosts('missing', agents, sessions, projections)).toEqual([])
     expect(await collectSubagentCosts('root', agents, sessions, projections)).toEqual([])
+  })
+
+  it('ignores unrelated live agents and ordinary forks', async () => {
+    const { agents, sessions, projections } = makeTree(
+      { root: ['child-a'], other: ['stranger'] },
+      { 'child-a': TOTALS_A, stranger: TOTALS_B },
+      ['side-agent'],
+    )
+    // DSH 0.2.1-rc.3 removed `AgentRegistry.isOwnedBy()`; a registry that only
+    // offers get/list must still yield the tree below the requested root.
+    expect(agents).not.toHaveProperty('isOwnedBy')
+    const result = await collectSubagentCosts('root', agents, sessions, projections)
+    expect(result.map(entry => entry.sessionId)).toEqual(['child-a'])
   })
 
   it('skips descendant sessions whose projection has no cost ledger yet', async () => {
@@ -224,6 +264,32 @@ describe('collectSubagentCosts — runtime ownership fallback', () => {
     const result = await collectSubagentCosts('root', agents, sessions, projections)
     expect(result).toHaveLength(1)
     expect(result[0]?.sessionId).toBe('child-a')
+  })
+
+  it('never discards durable rows when the live walk fails', async () => {
+    const tree = makeDurableTree([{ id: 'child', parentId: 'root', depth: 1 }], { child: TOTALS_A })
+    const brokenAgents = {
+      get: () => ({ session: { id: 'root' } }),
+      list: () => { throw new Error('registry unavailable') },
+    } as unknown as SubagentAgentsService
+    const result = await collectSubagentCosts('root', brokenAgents, tree.sessions, tree.projections, 'sessionCost', tree.subagents)
+    expect(result.map(entry => entry.sessionId)).toEqual(['child'])
+    expect(result[0]?.totals.cost).toBeCloseTo(3.1)
+  })
+
+  it('marks a child whose Agent is inside a turn as active', async () => {
+    const tree = makeDurableTree(
+      [{ id: 'busy', parentId: 'root', depth: 1 }, { id: 'idle', parentId: 'root', depth: 1 }],
+      { busy: TOTALS_A, idle: TOTALS_B },
+    )
+    const agents = {
+      get: (id: string) => (id === 'busy' ? { session: { id } as never, status: 'running' } : undefined),
+      list: () => [],
+    } as unknown as SubagentAgentsService
+    const result = await collectSubagentCosts('root', agents, tree.sessions, tree.projections, 'sessionCost', tree.subagents)
+    // The browser polls fast while any row is active.
+    expect(result.find(entry => entry.sessionId === 'busy')?.active).toBe(true)
+    expect(result.find(entry => entry.sessionId === 'idle')?.active).toBeUndefined()
   })
 })
 
@@ -367,7 +433,7 @@ describe('collectSubagentCosts — durable listing plus runtime registry', () =>
       tree.subagents,
     )
     expect(result.map(entry => entry.sessionId).sort()).toEqual(['durable-child', 'runtime-child'])
-    expect(result.find(entry => entry.sessionId === 'runtime-child')?.depth).toBe(-1)
+    expect(result.find(entry => entry.sessionId === 'runtime-child')?.depth).toBe(1)
   })
 
   it('falls back to the live registry when the durable listing fails', async () => {

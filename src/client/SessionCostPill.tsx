@@ -28,7 +28,7 @@ import type {} from '@deepseek-ai/dsh-token-meter/client'
 import type { SessionCostProjection } from '../types.ts'
 import { bandForTime, blocksOutputTokens, bucketAt, cacheReadRatioOf, costLookupFor, estimateCost, peakOffPeakMultiplier } from './cost-math.ts'
 import { currencySymbol, displayCurrency, formatMoney, formatMultiplier, formatTime } from './format.ts'
-import { useCostFeed } from './cost-feed.ts'
+import { runningOf, useCostFeed } from './cost-feed.ts'
 import css from './SessionCostPill.module.css'
 
 export type PillLocale = PropsLocale<'cost-meter'>['t']
@@ -38,11 +38,6 @@ export interface SessionCostPillProps {
   useProjection: UseProjection
   sessionId: string
   t: PillLocale
-}
-
-/** Read the session's running flag (the pill's estimate gate). */
-function runningOf(snapshot: SessionSnapshot): boolean {
-  return snapshot.running
 }
 
 /** Close the popover on outside clicks or Escape (product detail-panel posture). */
@@ -80,7 +75,7 @@ export const SessionCostPill = memo(function SessionCostPill({ useSession, usePr
   // leaves its output unestimated.
   const partial = null
   const [open, setOpen] = useState(false)
-  const { response } = useCostFeed(sessionId, currency)
+  const { response } = useCostFeed(sessionId, currency, running)
   const wrapRef = useRef<HTMLDivElement | null>(null)
   useDismissOutside(open, () => setOpen(false), wrapRef)
 

@@ -31,7 +31,7 @@ import type { BalanceSnapshot, ConversationCostResponse, SessionCostProjection }
 import { AssistantCostChip, stepOf, stepsOfTurn } from '../src/client/AssistantCostChip.tsx'
 import { cacheReadRatioOf, estimateCost, estimateTokens, peakOffPeakMultiplier } from '../src/client/cost-math.ts'
 import { CostPluginCard } from '../src/client/CostPluginCard.tsx'
-import { resetCostFeed } from '../src/client/cost-feed.ts'
+import { ACTIVE_REFRESH_MS, resetCostFeed } from '../src/client/cost-feed.ts'
 import { CostView } from '../src/client/CostView.tsx'
 import { currencySymbol, formatMoney, formatMultiplier, formatPercent } from '../src/client/format.ts'
 import { SessionCostLine, ENDPOINT } from '../src/client/SessionCostLine.tsx'
@@ -516,6 +516,67 @@ describe('shared cost feed', () => {
       expect(fetches).toHaveBeenCalledTimes(1)
       expect(fetches).toHaveBeenCalledWith(`${ENDPOINT}?session=s1&currency=CNY`, expect.objectContaining({ cache: 'no-store' }))
       await vi.advanceTimersByTimeAsync(60_000)
+      expect(fetches).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('polls fast while the session is running', async () => {
+    vi.useFakeTimers()
+    try {
+      const fetches = stubFetch(RESPONSE)
+      render(
+        <SessionCostPill
+          useSession={((selector: (snapshot: { running: boolean }) => unknown) => selector({ running: true })) as never}
+          useProjection={() => PROJECTION as never}
+          sessionId={'s1' as never}
+          t={zhT}
+        />,
+      )
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetches).toHaveBeenCalledTimes(1)
+      // Idle surfaces keep the minute; a running turn polls on the fast cadence.
+      await vi.advanceTimersByTimeAsync(ACTIVE_REFRESH_MS)
+      expect(fetches).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('polls fast while the last payload reports an active subagent', async () => {
+    vi.useFakeTimers()
+    try {
+      const fetches = stubFetch({ ...RESPONSE, subagents: [{ ...SUBAGENT, active: true }] })
+      render(line())
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetches).toHaveBeenCalledTimes(1)
+      // The main session is idle here; the subagent row keeps the feed hot.
+      await vi.advanceTimersByTimeAsync(ACTIVE_REFRESH_MS)
+      expect(fetches).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reloads at once when the session starts running', async () => {
+    vi.useFakeTimers()
+    try {
+      const fetches = stubFetch(RESPONSE)
+      const view = (running: boolean) => (
+        <SessionCostLine
+          useSession={((selector: (snapshot: { running: boolean }) => unknown) => selector({ running })) as never}
+          useProjection={() => PROJECTION as never}
+          sessionId={'s1' as never}
+          t={zhT}
+        />
+      )
+      const { rerender } = render(view(false))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetches).toHaveBeenCalledTimes(1)
+      // A new turn starts: the next poll must not wait for the idle minute.
+      rerender(view(true))
+      await vi.advanceTimersByTimeAsync(0)
       expect(fetches).toHaveBeenCalledTimes(2)
     } finally {
       vi.useRealTimers()
