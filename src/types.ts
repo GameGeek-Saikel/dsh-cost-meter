@@ -477,7 +477,7 @@ export interface SessionCostCoordinates {
 
 /**
  * The `sessionCostIndex` projection value: durable assistant-message id →
- * ledger coordinates. DSH 0.1.5 hands the per-reply action slot only the
+ * ledger coordinates. The per-reply action slot receives only the
  * finalized message id while the anchored ledgers are keyed by (turn, step);
  * this index bridges the two without recomputing any price.
  */

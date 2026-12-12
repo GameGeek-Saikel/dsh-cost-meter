@@ -2,11 +2,12 @@
  * Shared browser platform modules. Seeding, bundling externals, and Vite
  * aliases consume this list so their module identities cannot drift.
  *
- * This list mirrors the shell's own seed table (`getStaticModules` in
- * `dsh-web-frontend`): DSH 0.2.0 seeds the snapshot-store engine as a platform
- * singleton and adds the dock kit, while `dsh-client-web-react` and
- * `dsh-client-schema-form` are not seeded at all. A specifier that is not
- * in this list would be inlined into a plugin bundle — a duplicate runtime
+ * This list mirrors the shell's own module table: the shell seeds the snapshot
+ * store statically, while ui-slots, ui-primitives, and ui-dockkit arrive as
+ * `immediately` dynamic plugin rows that register their exports under the bare
+ * package id, which is also the specifier plugins import. `react` and
+ * `react-dom` come from the shared browser table. A specifier that is not in
+ * this list would be inlined into a plugin bundle — a duplicate runtime
  * instance for anything with identity — so the table is copied verbatim.
  * @module @deepseek-ai/dsh-client-web/src/platform
  */

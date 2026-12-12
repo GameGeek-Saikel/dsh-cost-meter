@@ -12,25 +12,29 @@
  *    catalog uses): it walks `parentSession` lineage recorded on every session
  *    header, so a subagent that delegates further, a one-shot child, and a
  *    child whose Agent was unloaded are all found at any depth.
- * 2. **Ledger read** — a resident child's registered projection, otherwise a
- *    COLD restore over its stored log through the session query service
- *    (`readSession` + `sessionProjections.restore`: the framework's own
- *    checkpoint-plus-tail recipe). A freshly restarted process holds no live
- *    session at all, which is exactly the case where counting only resident
- *    children reported zero subagents for a conversation full of them.
+ * 2. **Ledger read** — a resident child's registered projection, otherwise the
+ *    stored log opened for reading through `ctx.sessionData` and folded by
+ *    `ctx.sessionProjections.getProjections`. A freshly restarted process
+ *    holds no live session at all, which is exactly the case where counting
+ *    only resident children reported zero subagents for a conversation full of
+ *    them.
  *
  * The runtime fallback for a deployment that mounts no `subagents` service
  * walks the live agent registry by the durable `parentSession` lineage every
- * session header records. It does not use `agents.isOwnedBy`: DSH 0.2.1-rc.3
- * removed that method, and calling it made the whole route answer "no
- * subagents" whenever a live agent outside the durable listing existed.
+ * session header records. It never asks the registry for ownership: that query
+ * is gone, and relying on it made the whole route answer "no subagents"
+ * whenever a live agent outside the durable listing existed.
  *
  * @module @gamegeek-saikel/dsh-cost-meter/subagent-cost
  */
 
-import type { Session, SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
+import type { Session } from '@deepseek-ai/dsh-session'
+import type { ReadonlySessionData } from '@deepseek-ai/dsh-session-data'
 import type { ProjectionSnapshot } from '@deepseek-ai/dsh-session-projection'
 import type { SessionCostTotals, SubagentCost } from './types.ts'
+
+/** The two currency ledgers this module reads. */
+type LedgerKey = 'sessionCost' | 'sessionCostUsd'
 
 /** One live agent as the fallback walk needs it. */
 export interface SubagentAgent {
@@ -42,7 +46,7 @@ export interface SubagentAgent {
 /**
  * The subset of the agents service the fallback walk needs. Membership comes
  * from each Session's `parentSession` header, not from a runtime ownership
- * query: DSH 0.2.1-rc.3 removed `AgentRegistry.isOwnedBy()`.
+ * query.
  */
 export interface SubagentAgentsService {
   get(id: string): SubagentAgent | undefined
@@ -55,37 +59,24 @@ export interface SubagentSessionsService {
   list(): Session[]
 }
 
-/**
- * The subset of the sessionProjections service the aggregation needs: the live
- * read face plus the cold `restore` face when the registry exposes it.
- */
+/** The subset of the sessionProjections service the aggregation needs. */
 export interface SubagentProjectionsService {
-  snapshot(session: Session): ProjectionSnapshot
   /**
-   * Restore one projection cut from stored events without a live session.
-   * @param checkpoint - persisted rows, or `{}` for a full fold.
-   * @param events - stored events from `baseSeq`, in seq order.
-   * @param baseSeq - the seq `events` starts at.
-   * @param header - the stored session header.
-   * @param inheritedEventCount - exact fork-inherited prefix length.
-   * @returns the restored snapshot.
+   * Read one projection cut for a live Session or stored Session data.
+   * @param subject - the Session, or the read-only data opened from storage.
+   * @param keys - the keys to fold; omitted folds every registered unit.
+   * @returns the snapshot over the subject's log.
    */
-  restore?(
-    checkpoint: Record<string, unknown>,
-    events: readonly SessionEvent[],
-    baseSeq: unknown,
-    header: SessionHeader,
-    inheritedEventCount: unknown,
-  ): { snapshot: ProjectionSnapshot }
+  getProjections(subject: Session | ReadonlySessionData, keys?: readonly LedgerKey[]): ProjectionSnapshot
 }
 
 /**
- * The subset of the sessionQuery service the aggregation needs to read one
- * stored subagent log. Only `readSession` is consulted; a deployment whose
- * query engine does not answer it simply has no cold-ledger source.
+ * The subset of the sessionData service the aggregation needs to read one
+ * stored subagent log. A deployment without a `sessionData` provider simply
+ * has no cold-ledger source.
  */
-export interface SubagentQueryService {
-  readSession(sessionId: string): Promise<{ session: SessionHeader; inheritedEventCount: unknown; events: SessionEvent[] }>
+export interface SubagentSessionDataService {
+  open(sessionId: string, options: { mode: 'read' }): Promise<ReadonlySessionData>
 }
 
 /** One session-backed descendant row of the product's subagent listing. */
@@ -151,38 +142,36 @@ export function resetColdLedgerCache(): void {
 }
 
 /**
- * Fold one stored subagent log into its ledger totals through the framework's
- * own cold-read recipe: an empty checkpoint at seq 0, every stored event, and
- * the exact inherited cut. Cached briefly so the route's poll cadence does not
- * refold unchanged logs.
+ * Fold one stored subagent log into its ledger totals: open its data for
+ * reading and fold the requested projection unit over that snapshot. Cached
+ * briefly so the route's poll cadence does not refold unchanged logs.
  * @param sessionId - the subagent session to read.
- * @param query - the session query service.
- * @param projections - the projection registry (live + restore face).
+ * @param sessionData - the session data service that opens stored logs.
+ * @param projections - the projection registry.
  * @param projectionKey - the currency-specific ledger key.
  * @returns the restored totals, or undefined without a cold-read seam.
  */
 async function readColdLedger(
   sessionId: string,
-  query: SubagentQueryService | undefined,
+  sessionData: SubagentSessionDataService | undefined,
   projections: SubagentProjectionsService,
-  projectionKey: 'sessionCost' | 'sessionCostUsd',
+  projectionKey: LedgerKey,
 ): Promise<SessionCostTotals | undefined> {
-  if (query === undefined || typeof query.readSession !== 'function') return undefined
-  if (typeof projections.restore !== 'function') return undefined
+  if (sessionData === undefined || typeof sessionData.open !== 'function') return undefined
 
   const cached = coldLedgerCache.get(sessionId)
   if (cached !== undefined && Date.now() - cached.at < COLD_LEDGER_TTL_MS) return cached.totals
 
-  const log = await query.readSession(sessionId)
-  // The stored log starts at its own seq 0, so an empty checkpoint and
-  // `baseSeq` 0 fold every registered unit from `init` across the whole log —
-  // the exact same `apply` path a live session runs.
-  const restored = projections.restore({}, log.events, 0, log.session, log.inheritedEventCount)
-  const value = restored.snapshot.values[projectionKey] as { totals?: SessionCostTotals } | undefined
+  // A read open restores the stored rows and hands back a snapshot of the
+  // complete log, so the unit folds from `init` exactly as it would live.
+  const data = await sessionData.open(sessionId, { mode: 'read' })
+  const snapshot = projections.getProjections(data, [projectionKey])
+  if (snapshot.error !== undefined) throw snapshot.error
+  const value = snapshot.values[projectionKey] as { totals?: SessionCostTotals } | undefined
   const totals = value?.totals
   if (totals === undefined) return undefined
 
-  coldLedgerCache.set(sessionId, { totals, asOfSeq: Number(restored.snapshot.asOfSeq), at: Date.now() })
+  coldLedgerCache.set(sessionId, { totals, asOfSeq: Number(snapshot.asOfSeq), at: Date.now() })
   if (coldLedgerCache.size > COLD_LEDGER_CACHE_LIMIT) {
     const oldest = coldLedgerCache.keys().next()
     if (!oldest.done) coldLedgerCache.delete(oldest.value)
@@ -194,16 +183,17 @@ async function readColdLedger(
 function liveTotalsOf(
   session: Session | undefined,
   projections: SubagentProjectionsService,
-  projectionKey: 'sessionCost' | 'sessionCostUsd',
+  projectionKey: LedgerKey,
 ): SessionCostTotals | undefined {
   if (session === undefined) return undefined
   let snapshot: ProjectionSnapshot
   try {
-    snapshot = projections.snapshot(session)
+    snapshot = projections.getProjections(session, [projectionKey])
   } catch {
     // A session whose fold throws must not take down the whole aggregation.
     return undefined
   }
+  if (snapshot.error !== undefined) return undefined
   return snapshot.values[projectionKey]?.totals
 }
 
@@ -226,7 +216,7 @@ function liveSessionsById(sessions: SubagentSessionsService): Map<string, Sessio
  * @param sessions - the sessions service (live session store).
  * @param projections - the sessionProjections service.
  * @param projectionKey - the currency-specific ledger key.
- * @param query - the session query service (cold-ledger source), when mounted.
+ * @param sessionData - the session data service (cold-ledger source), when mounted.
  * @param agents - the agents service, read for each child's running state;
  *   omitted rows carry no `active` flag.
  * @returns one entry per descendant that has a ledger.
@@ -237,8 +227,8 @@ async function collectDurableSubagentCosts(
   subagents: SubagentTreeService,
   sessions: SubagentSessionsService,
   projections: SubagentProjectionsService,
-  projectionKey: 'sessionCost' | 'sessionCostUsd',
-  query: SubagentQueryService | undefined,
+  projectionKey: LedgerKey,
+  sessionData: SubagentSessionDataService | undefined,
   agents: SubagentAgentsService | undefined,
 ): Promise<SubagentCost[]> {
   const entries = await subagents.listDescendants(rootSessionId)
@@ -258,7 +248,7 @@ async function collectDurableSubagentCosts(
     let totals = liveTotalsOf(live.get(sessionId), projections, projectionKey)
     if (totals === undefined) {
       try {
-        totals = await readColdLedger(sessionId, query, projections, projectionKey)
+        totals = await readColdLedger(sessionId, sessionData, projections, projectionKey)
       } catch {
         // One unreadable log (damaged, pruned, or a cancelled read) must not
         // hide the other children's costs.
@@ -309,7 +299,7 @@ function collectRuntimeSubagentCosts(
   agents: SubagentAgentsService,
   sessions: SubagentSessionsService,
   projections: SubagentProjectionsService,
-  projectionKey: 'sessionCost' | 'sessionCostUsd',
+  projectionKey: LedgerKey,
   already: ReadonlySet<string>,
 ): SubagentCost[] {
   const rootAgent = agents.get(rootSessionId)
@@ -360,7 +350,7 @@ function collectRuntimeSubagentCosts(
  * Collect every session-backed descendant of `rootSessionId` with its
  * anchored cost totals: the durable subagent tree first (nested, settled, and
  * cold children included — a resident child through its registered
- * projection, a stored one through the cold restore), then the live runtime
+ * projection, a stored one through a read open), then the live runtime
  * ownership walk for whatever the listing could not reach.
  * @param rootSessionId - the root conversation's session id.
  * @param agents - the agents service (live registry).
@@ -368,7 +358,7 @@ function collectRuntimeSubagentCosts(
  * @param projections - the sessionProjections service.
  * @param projectionKey - the currency-specific ledger key.
  * @param subagents - the subagents service; omitted, only the runtime walk runs.
- * @param query - the session query service; omitted, cold children are skipped.
+ * @param sessionData - the session data service; omitted, cold children are skipped.
  * @returns one entry per descendant with a priced or unpriced ledger; empty
  *   when the conversation has no subagents.
  */
@@ -377,17 +367,17 @@ export async function collectSubagentCosts(
   agents: SubagentAgentsService | undefined,
   sessions: SubagentSessionsService,
   projections: SubagentProjectionsService,
-  projectionKey: 'sessionCost' | 'sessionCostUsd' = 'sessionCost',
+  projectionKey: LedgerKey = 'sessionCost',
   subagents?: SubagentTreeService,
-  query?: SubagentQueryService,
+  sessionData?: SubagentSessionDataService,
 ): Promise<SubagentCost[]> {
   let durable: SubagentCost[] = []
   if (subagents !== undefined) {
     try {
-      durable = await collectDurableSubagentCosts(rootSessionId, subagents, sessions, projections, projectionKey, query, agents)
+      durable = await collectDurableSubagentCosts(rootSessionId, subagents, sessions, projections, projectionKey, sessionData, agents)
     } catch {
-      // A listing failure (no session query, a cancelled read, corrupt log)
-      // must not hide the subagents the live registry can still prove.
+      // A listing failure (no session data provider, a cancelled read, a
+      // corrupt log) must not hide the subagents the live registry can prove.
       durable = []
     }
   }

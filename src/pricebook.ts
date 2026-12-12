@@ -379,7 +379,6 @@ function hasDomesticPrice(prices: Record<string, ModelPrice>, key: string): bool
  * @param official - the official-page input (fallback table on failure).
  * @param openrouter - the OpenRouter input, or null when disabled/failed.
  * @param usdCnyRate - the effective exchange rate.
- * @param defaultRate - the configuration default rate (fallback chain end).
  * @returns the merged table and the highest-priority contributing source.
  */
 export function computePricebook(
@@ -387,7 +386,6 @@ export function computePricebook(
   official: OfficialPricingInput,
   openrouter: OpenRouterInput | null,
   usdCnyRate: number,
-  defaultRate: number,
   fallbackPeak: PeakPricing = FALLBACK_PEAK,
   currency: Currency = 'CNY',
 ): { prices: Record<string, ModelPrice>; primarySource: PriceSource } {
@@ -508,14 +506,12 @@ export async function fetchFxRate(
  * @param fetchImpl - fetch-compatible function (injected for testability).
  * @param url - the directory endpoint.
  * @param timeoutMs - abort timeout.
- * @param aliases - the current alias map (kept for parity, not used as a filter).
  * @returns the model price table, or an error result.
  */
 export async function fetchOpenRouter(
   fetchImpl: typeof fetch = globalThis.fetch,
   url: string = OPENROUTER_MODELS_URL,
   timeoutMs = 15_000,
-  aliases: Record<string, string> = DEFAULT_ALIASES,
 ): Promise<OpenRouterInput> {
   try {
     const controller = new AbortController()
@@ -776,7 +772,7 @@ export class PricebookHandle {
   private recompute(now: number): void {
     const openrouter = this.config.openRouterEnabled ? this.lastOpenRouter : null
     const { prices, primarySource } = computePricebook(
-      this.state, this.lastOfficial, openrouter, this.rate(), this.config.defaultFxRate,
+      this.state, this.lastOfficial, openrouter, this.rate(),
       this.currency === 'USD' ? FALLBACK_PEAK_USD : FALLBACK_PEAK,
       this.currency,
     )
@@ -819,7 +815,7 @@ export class PricebookHandle {
       this.applyFxResult(fx.rate, fx.error)
     }
     if (this.state.openRouterEnabled) {
-      this.lastOpenRouter = options?.openrouter ?? await fetchOpenRouter(globalThis.fetch, this.config.openRouterModelsUrl, 15_000, this.state.aliases)
+      this.lastOpenRouter = options?.openrouter ?? await fetchOpenRouter(globalThis.fetch, this.config.openRouterModelsUrl, 15_000)
     } else {
       this.lastOpenRouter = null
     }
@@ -856,7 +852,7 @@ export class PricebookHandle {
     // A newly aliased model must resolve immediately: refresh the directory
     // against the new alias map (enabled only), then re-anchor on change.
     if (this.state.openRouterEnabled) {
-      this.lastOpenRouter = await fetchOpenRouter(globalThis.fetch, this.config.openRouterModelsUrl, 15_000, aliases)
+      this.lastOpenRouter = await fetchOpenRouter(globalThis.fetch, this.config.openRouterModelsUrl, 15_000)
     }
     this.recompute(Date.now())
     await this.whenIdle()
@@ -933,7 +929,7 @@ export class PricebookHandle {
       this.state = next
       // A newly aliased model must resolve immediately (enabled only).
       if (settings.aliases !== undefined && next.openRouterEnabled) {
-        void fetchOpenRouter(globalThis.fetch, this.config.openRouterModelsUrl, 15_000, next.aliases)
+        void fetchOpenRouter(globalThis.fetch, this.config.openRouterModelsUrl, 15_000)
           .then((result) => {
             if (result.error === undefined) this.lastOpenRouter = result
           })

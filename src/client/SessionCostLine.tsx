@@ -25,7 +25,7 @@ import type { UseProjection } from '@deepseek-ai/dsh-api-session-controller/clie
 import type { SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import type { BalanceSnapshot, SessionCostProjection } from '../types.ts'
+import type { SessionCostProjection } from '../types.ts'
 import { useAnchorStyle } from './anchor-name.ts'
 import { runningOf, useCostFeed } from './cost-feed.ts'
 import { costLookupFor } from './cost-math.ts'
@@ -45,17 +45,6 @@ export interface SessionCostLineProps {
   useProjection: UseProjection
   sessionId: string
   t: CostLocale
-}
-
-/** Compose the tooltip's balance detail from an ok snapshot. */
-function balanceTooltip(balance: Extract<BalanceSnapshot, { ok: true }>, t: CostLocale): string {
-  if (balance.balance === null) return t('balance.failed')
-  const symbol = currencySymbol(balance.balance.currency)
-  const amount = `${symbol}${formatMoney(balance.balance.total)}`
-  const granted = `${symbol}${formatMoney(balance.balance.granted)}`
-  const toppedUp = `${symbol}${formatMoney(balance.balance.toppedUp)}`
-  const detail = t('balance.detail', { amount, granted, toppedUp })
-  return balance.isAvailable ? detail : `${detail} · ${t('balance.suspended')}`
 }
 
 /** The tooltip's cost detail rows from the anchored projection. Never throws. */

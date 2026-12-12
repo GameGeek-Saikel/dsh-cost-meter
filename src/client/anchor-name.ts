@@ -1,11 +1,10 @@
 /**
  * The CSS anchor name one cost control and its portaled panel share.
  *
- * DSH 0.2.2 retired `useAnchoredPosition` and made CSS Anchor Positioning the
- * only supported way to place a panel: the trigger carries `anchor-name`, and
- * the panel resolves the same name through `position-anchor`. A style object
- * therefore travels to both elements — the panel lives in a body portal, where
- * it inherits nothing from the trigger.
+ * CSS Anchor Positioning places each panel: the trigger carries `anchor-name`,
+ * and the panel resolves the same name through `position-anchor`. A style
+ * object therefore travels to both elements — the panel lives in a body
+ * portal, where it inherits nothing from the trigger.
  * @module @gamegeek-saikel/dsh-cost-meter/client/anchor-name
  */
 import { useId, useMemo, type CSSProperties } from 'react'

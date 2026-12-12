@@ -31,7 +31,6 @@ import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-credentials'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import type { SettingsNamespace } from '@deepseek-ai/dsh-settings'
-import { fetchPricing } from './pricing.ts'
 import {
   DEFAULT_ALIASES,
   DEFAULT_CACHE_READ_DISCOUNT,
@@ -47,11 +46,11 @@ import { sessionCostIndexProjection } from './session-cost-index.ts'
 import {
   collectSubagentCosts,
   type SubagentAgentsService,
-  type SubagentQueryService,
+  type SubagentSessionDataService,
   type SubagentSessionsService,
   type SubagentTreeService,
 } from './subagent-cost.ts'
-import type { BalanceInfo, BalanceSnapshot, ConversationCostResponse, ModelPrice, PricebookView, WireBalanceResponse } from './types.ts'
+import type { BalanceInfo, BalanceSnapshot, ConversationCostResponse, ModelPrice, WireBalanceResponse } from './types.ts'
 
 export type * from './types.ts'
 export * from './pricing.ts'
@@ -63,7 +62,7 @@ export * from './subagent-cost.ts'
 /** Stable Cordis plugin name. */
 export const name = 'cost-meter'
 /** Services required before the route and the projection can register. */
-export const inject = ['webServer', 'sessionProjections']
+export const inject = ['webServer', 'sessionData', 'sessionProjections']
 
 /** Public DeepSeek API base; the internal endpoint comes from config `baseURL`. */
 export const PUBLIC_BASE_URL = 'https://api.deepseek.com'
@@ -182,7 +181,7 @@ const SettingsFields = {
 /**
  * Plugin configuration schema.
  *
- * DSH 0.2.0 derives the page a plugin exposes from this schema alone: a field
+ * DSH derives the page a plugin exposes from this schema alone: a field
  * is editable only beneath a `volatile()` node (the nearest volatile ancestor
  * decides, so the mode splits cleanly into deployment config edited in the
  * profile patch and the live preferences the Plugins page writes). The
@@ -409,12 +408,6 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
   return JSON.parse(text) as unknown
 }
 
-/** The only POST action left: an immediate remote refresh. The editable
- *  configuration moved to the `cost-meter` settings section. */
-interface SettingsAction {
-  action: 'refresh'
-}
-
 /**
  * The settings namespace this plugin owns: the Loader entry id, which is also
  * the `ns` the configuration projection reports for this instance.
@@ -464,7 +457,7 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
     void pricebookUsd.close()
   }, 'cost-meter: pricebook domains')
 
-  // ── Plugin configuration. DSH 0.2.0 projects each Loader entry's own Config
+  // ── Plugin configuration. DSH projects each Loader entry's own Config
   //  schema into the Plugins page and persists edits through the profile patch,
   //  so a change re-applies this entry with the new config: there is no
   //  settings namespace to register, and no watch to keep. The volatile fields
@@ -498,20 +491,17 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
   //  plus the pricebook-free message index the per-reply chip resolves
   //  through (the action row hands over a message id, not a Turn). ──
   //
-  // DSH 0.2.1 returns the effect's disposer synchronously; DSH 0.2.2-alpha
-  // returns a promise of a handle whose dispose() must be awaited. Awaiting
-  // Promise.all covers both shapes, and the one cleanup below dispatches on
-  // the value it actually received.
-  type ProjectionRegistration = (() => void) | { dispose: () => Promise<void> }
+  // Each registration resolves to a handle whose states live on
+  // `ctx.sessionData`; disposal releases the registry reference and must be
+  // awaited.
   const projectionRegistrations = await Promise.all([
     ctx.sessionProjections.register(sessionCostProjection(pricebookCny, 'sessionCost')),
     ctx.sessionProjections.register(sessionCostProjection(pricebookUsd, 'sessionCostUsd')),
     ctx.sessionProjections.register(sessionCostIndexProjection()),
-  ]) as unknown as ProjectionRegistration[]
+  ])
   ctx.effect(() => () => {
     for (const registration of projectionRegistrations) {
-      if (typeof registration === 'function') registration()
-      else void registration.dispose()
+      void registration.dispose()
     }
   }, 'cost-meter: session projections')
 
@@ -596,7 +586,7 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
     if (rootSessionId === undefined || sessionsStore === undefined) return []
     const agents = ctx.get('agents') as SubagentAgentsService | undefined
     const subagentTree = ctx.get('subagents') as SubagentTreeService | undefined
-    const sessionQuery = ctx.get('sessionQuery') as SubagentQueryService | undefined
+    const sessionData = ctx.get('sessionData') as SubagentSessionDataService | undefined
     const projectionKey = currency === 'USD' ? 'sessionCostUsd' : 'sessionCost'
     try {
       return await withDeadline(
@@ -607,7 +597,7 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
           ctx.sessionProjections,
           projectionKey,
           subagentTree,
-          sessionQuery,
+          sessionData,
         ),
         SUBAGENT_DEADLINE_MS,
         'cost-meter: subagent aggregation',
@@ -661,11 +651,9 @@ export async function apply(ctx: Context, config?: Config): Promise<void> {
         return
       }
       if (req.method === 'POST') {
-        let action: SettingsAction
         try {
           const body = await readBody(req) as Record<string, unknown>
           if (body.action !== 'refresh') throw new Error(`unknown action "${String(body.action)}"`)
-          action = { action: 'refresh' }
         } catch (error) {
           respond(res, 400, { error: error instanceof Error ? error.message : String(error) })
           return

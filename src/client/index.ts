@@ -24,7 +24,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 // config-page form contract the page hands a row's configuration page.
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 // Type-only: pulls the shared config-form types (ConfigForm types live in the
-// settings package even though DSH 0.2.0 hosts the page on the Plugins page).
+// settings package even though the page is hosted on the Plugins page).
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import { en, NS, zh, type ConversationCostKey } from './locales.ts'
@@ -90,8 +90,8 @@ export function apply(ctx: ClientContext): void {
   )
 
   // Per-reply cost in the completed Turn's action row
-  // (copy · branch · 用量 · 用时 · ¥3.02 · 9月4日 19:47): DSH 0.1.5 renders the
-  // assistant-actions entries in that row's action area and hands each one the
+  // (copy · branch · 用量 · 用时 · ¥3.02 · 9月4日 19:47): the row renders the
+  // assistant-actions entries in its action area and hands each one the
   // finalized message id, so the chip resolves its Turn through the
   // `sessionCostIndex` projection; the capsule's own `order` then closes the
   // stat run after 用量 / 用时 and before the row's timestamp. The `turnTail`
@@ -120,8 +120,8 @@ export function apply(ctx: ClientContext): void {
     }, SessionCostPill),
   )
 
-  // Plugin configuration page (设置 → 插件 → cost-meter 行). DSH 0.2.0 hosts one
-  // plugin row's own configuration under `plugins.row.config`, keyed by
+  // Plugin configuration page (设置 → 插件 → cost-meter 行). The Plugins page
+  // hosts one plugin row's own configuration under `plugins.row.config`, keyed by
   // `<bundle package name>#<row id>`; the Host half opts out of the generated
   // schema form (`settings.configure({ auto: false })`), so this page is what
   // the row's configure control opens.

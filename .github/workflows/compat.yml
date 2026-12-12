@@ -51,7 +51,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 26
 
       - name: Show the DSH lines this run targets
         run: npm view @deepseek-ai/dsh dist-tags --json
@@ -64,6 +64,11 @@ jobs:
 
       - name: Build
         run: pnpm build
+
+      # The alpha line type-checks its specs too; older channels have no such
+      # script, so --if-present keeps this job green for them.
+      - name: Typecheck tests
+        run: pnpm run --if-present typecheck:test
 
       - name: Test
         run: pnpm test

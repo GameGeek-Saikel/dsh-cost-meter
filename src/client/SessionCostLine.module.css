@@ -85,7 +85,7 @@
 
 /* The panel is portaled to the body, where it inherits nothing from the
    trigger, so the instance's anchor name travels as an inline custom property
-   on both elements. Placement is CSS's job since DSH 0.2.2: the panel hangs
+   on both elements. Placement is CSS's job: the panel hangs
    8px above the trigger, never above the frame's overlay inset, and its right
    edge follows the trigger while the left edge stops at the viewport margin. */
 .panel {

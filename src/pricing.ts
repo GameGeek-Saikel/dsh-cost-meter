@@ -536,7 +536,6 @@ export async function fetchPricing(
   const currency = locale === 'en' ? 'USD' : 'CNY'
   const url = locale === 'en' ? PRICING_URL_EN : PRICING_URL
   const fallbackCurrent = locale === 'en' ? FALLBACK_CURRENT_USD : FALLBACK_CURRENT
-  const fallbackPeak = locale === 'en' ? FALLBACK_PEAK_USD : FALLBACK_PEAK
   const fallbackSchedule = locale === 'en' ? PEAK_SCHEDULE_EN : PEAK_SCHEDULE_ZH
   const fallbackWeb = locale === 'en' ? FALLBACK_WEB_USD : FALLBACK_WEB_CNY
   try {

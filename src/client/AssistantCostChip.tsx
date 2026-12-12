@@ -1,8 +1,8 @@
 /**
  * Per-reply cost, rendered in the completed Turn's action row. Contributed
  * through the `conversation.chat.assistant-actions` list slot, whose entries
- * DSH 0.1.5 draws in the row's action area (after the copy action, ahead of the
- * branch button); a flex `order` then seats the capsule after the shipped 用量
+ * the row draws after the copy action and ahead of the branch button; a flex
+ * `order` then seats the capsule after the shipped 用量
  * and 用时 capsules and before the row's timestamp, closing the stat run with
  * the row's own 8px gaps between neighbours.
  *

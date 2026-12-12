@@ -45,12 +45,6 @@
   order: 4;
 }
 
-/* 0.1.5 exposed the timestamp as a direct child of the action row instead of a
-   trailing group; pin it too so the price keeps the same seat on that shape. */
-[class*='_actions'] > [class*='_timeEnd'] {
-  order: 4;
-}
-
 .trigger {
   /* Anchor for the detail panel (see `.panel`); the name is per instance and
      arrives as an inline custom property from the component. */
@@ -105,7 +99,7 @@
 
 /* The panel is portaled to the body, where it inherits nothing from the
    trigger, so the instance's anchor name travels as an inline custom property
-   on both elements. Placement is CSS's job since DSH 0.2.2: the panel hangs
+   on both elements. Placement is CSS's job: the panel hangs
    8px above the trigger, never above the frame's overlay inset, and its right
    edge follows the trigger while the left edge stops at the viewport margin. */
 .panel {

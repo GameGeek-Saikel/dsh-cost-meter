@@ -122,7 +122,7 @@ const NESTED_SUBAGENT: ConversationCostResponse['subagents'][number] = {
 }
 
 /** Plain zh dictionary bound to the components' t seat. */
-function zhT(key: string, params?: Record<string, string>): string {
+function zhT(key: string, params?: Record<string, unknown>): string {
   const zh: Record<string, string> = {
     'cost.label': '本会话 {amount}',
     'line.uncached': '非缓存输入 {amount}',
@@ -221,7 +221,7 @@ function zhT(key: string, params?: Record<string, string>): string {
   }
   let text = zh[key] ?? key
   for (const [name, value] of Object.entries(params ?? {})) {
-    text = text.replaceAll(`{${name}}`, value)
+    text = text.replaceAll(`{${name}}`, String(value))
   }
   return text
 }
@@ -858,7 +858,7 @@ describe('SessionCostPill', () => {
         t={zhT}
       />)
       // Input 1.1M at 50% cached ratio: 1.1 × (0.5×1 + 0.5×0.02) = 0.561; the
-      // running reply's output is unestimated (DSH 0.1.5 no longer exposes the
+      // running reply's output is unestimated (the client exposes no streaming
       // streaming partial blocks; the round's settled usage follows).
       // The estimate projects the TOTAL after the reply settles: anchored 3.02 + 0.561 ≈ 3.58.
       const text = await screen.findByText(/预计/)

@@ -52,7 +52,7 @@ function makeContext(): Harness {
     webServer: {
       register: (route: WebRoute) => {
         routes.push(route)
-        return () => { /* route removals are exercised by the invariant companion */ }
+        return () => { /* route removal is the webserver's own contract */ }
       },
     },
     sessionProjections: {
@@ -137,7 +137,7 @@ afterEach(() => {
 
 describe('apply integration', () => {
   it('marks exactly the live preferences volatile and leaves deployment config plain', () => {
-    // DSH 0.1.7 derives a plugin's configuration page from this schema: a field
+    // DSH derives a plugin's configuration page from this schema: a field
     // is editable only beneath a volatile node (see SettingsForms.volatileForm).
     // Losing a volatile marker silently removes the field from the Plugins page,
     // so the split itself is pinned here.
@@ -224,9 +224,10 @@ describe('apply integration', () => {
   it('serves the durable subagent tree totals for the requesting session', async () => {
     const harness = makeContext()
     const totals = { uncachedCost: 0.5, cacheReadCost: 0.1, outputCost: 0.3, cost: 0.9, pricedSteps: 2, unpricedSteps: 0, steps: 2 }
-    harness.ctx.sessionProjections.snapshot = (session: { id: string }) => ({
+    harness.ctx.sessionProjections.getProjections = (subject: unknown) => ({
       asOfSeq: 0,
-      values: String(session.id) === 'child-1'
+      meta: {},
+      values: String((subject as { id?: unknown }).id) === 'child-1'
         ? { sessionCost: { model: null, steps: [], totals }, sessionCostUsd: { model: null, steps: [], totals } }
         : {},
     }) as never
@@ -308,7 +309,7 @@ describe('apply integration', () => {
     const harness = makeContext()
     withSubagentTree(harness)
     harness.ctx.get = ((name: string) => (name === 'subagents'
-      ? { listDescendants: async () => { throw new Error('sessionQuery unavailable') } }
+      ? { listDescendants: async () => { throw new Error('session data unavailable') } }
       : undefined)) as Context['get']
     await apply(harness.ctx, { pricingRefreshHours: 1 })
     const route = harness.routes.find(candidate => candidate.path === '/cost-meter')!

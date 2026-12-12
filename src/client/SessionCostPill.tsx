@@ -21,12 +21,10 @@ import { Tag } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { UseProjection } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
-import type { ConversationSnapshot } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 // Type-only: merges the contextPressure key into SessionProjectionMap.
 import type {} from '@deepseek-ai/dsh-token-meter/client'
-import type { SessionCostProjection } from '../types.ts'
-import { bandForTime, blocksOutputTokens, bucketAt, cacheReadRatioOf, costLookupFor, estimateCost, peakOffPeakMultiplier } from './cost-math.ts'
+import { bandForTime, bucketAt, cacheReadRatioOf, costLookupFor, estimateCost, peakOffPeakMultiplier } from './cost-math.ts'
 import { currencySymbol, displayCurrency, formatMoney, formatMultiplier, formatTime } from './format.ts'
 import { runningOf, useCostFeed } from './cost-feed.ts'
 import css from './SessionCostPill.module.css'
@@ -69,11 +67,8 @@ export const SessionCostPill = memo(function SessionCostPill({ useSession, usePr
   const cost = currency === 'USD' ? costUsd : costCny
   const pressure = useProjection('contextPressure')
   const running = useSession(runningOf)
-  // DSH 0.1.5 no longer exposes the streaming partial message to plugins
-  // (streams are folded into the durable assistant/message event); the live
-  // estimate therefore projects the running reply's input side only and
-  // leaves its output unestimated.
-  const partial = null
+  // The client contract exposes finalized messages only, so the live estimate
+  // projects the running reply's input side and leaves its output unestimated.
   const [open, setOpen] = useState(false)
   const { response } = useCostFeed(sessionId, currency, running)
   const wrapRef = useRef<HTMLDivElement | null>(null)
@@ -103,7 +98,7 @@ export const SessionCostPill = memo(function SessionCostPill({ useSession, usePr
     const outputTokens = 0
     const stepEstimate = estimateCost(bucket, inputTokens, cachedRatio, outputTokens)
     return (combined?.cost ?? 0) + stepEstimate
-  }, [running, projection, combined, snapshot, schedule, model, pressure, partial, currency])
+  }, [running, projection, combined, snapshot, schedule, model, pressure, currency])
 
   // Absent main ledger + present subagent rows still renders: the pill exists
   // to answer "what did this conversation cost", and a conversation whose own

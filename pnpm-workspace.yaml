@@ -1,2 +1,10 @@
+allowBuilds:
+  # koffi ships a native addon from the testkit's fs-local peer; the cost-meter
+  # tests never load it, so its postinstall build stays off.
+  koffi: false
 minimumReleaseAgeExclude:
   - '@deepseek-ai/dsh-*'
+  - '@deepseek-ai/cordis-plugin-loader@1.2.0-alpha.4'
+  - '@deepseek-ai/cordis@4.2.0-alpha.4'
+  - '@deepseek-ai/cosmokit@1.10.0-alpha.4'
+  - '@deepseek-ai/schemastery@3.20.0-alpha.4'

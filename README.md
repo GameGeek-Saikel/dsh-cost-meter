@@ -40,7 +40,7 @@ Then start the harness:
 npx @deepseek-ai/dsh web
 ```
 
-If you have the DSH CLI installed globally, you can also use `dsh` instead of `npx @deepseek-ai/dsh`. To install into another profile, replace `web` with your profile name. Each published version declares and is verified against the DSH line its channel names above. The host half requires Node `^22.19.0 || >=24.0.0` and pnpm `11.7.0` for development.
+If you have the DSH CLI installed globally, you can also use `dsh` instead of `npx @deepseek-ai/dsh`. To install into another profile, replace `web` with your profile name. Each published version declares and is verified against the DSH line its channel names above. The bundle declares `engines.dsh` `^0.3.0-alpha.1` and `engines.node` `^24.22.3 || >=26.13.1`, the DSH 0.3 runtime range; development uses pnpm `11.7.0`.
 
 ## Overview
 
@@ -59,7 +59,7 @@ Chat costs in DeepSeek pricing change over time (list prices, USD→CNY exchange
 | Cost formula | Uncached input + cache reads (hit rate) + cache writes (billed at uncached input rate) + output, per 1M tokens, CNY |
 | Account balance | Official `GET /user/balance`, cached 60 s, one bounded in-flight refresh (15 s deadline over credential resolution and the provider call), trust-fenced route |
 | Route resilience | The browser shares one polled feed per session (one request at a time however many surfaces are open: once a minute while idle, every 4 s while the session or a subagent is active), aborts each request on a 20 s deadline, retries a failure after 5 s and keeps the last good balance, and reloads at once on `online` / `focus` / visibility. The host bounds subagent aggregation (10 s) so a stalled log read cannot hold the balance, and serves no snapshot history |
-| Subagent support | Enumerates the conversation's durable subagent tree through `subagents.listDescendants` (nested delegations, settled children, and cold subagent sessions included, with no depth cap); a ledger is read from the resident session's projection when available and otherwise cold-restored from the child's stored log (`sessionQuery.readSession` + `sessionProjections.restore`), so historical subagent spend is also counted after a host restart; falls back to a BFS over the live agent tree when neither service is mounted |
+| Subagent support | Enumerates the conversation's durable subagent tree through `subagents.listDescendants` (nested delegations, settled children, and cold subagent sessions included, with no depth cap); a ledger is read from the resident session's projection when available and otherwise folded from the child's stored log (`ctx.sessionData.open` read mode + `sessionProjections.getProjections`), so historical subagent spend is also counted after a host restart; falls back to a BFS over the live agent tree when neither service is mounted |
 | Conversation total | Main session + every descendant subagent (any depth); subagent totals still render while the main session's own ledger is not materialized |
 | UI surfaces | Composer dock · Cost tab · per-reply chip · header pill (live estimate) · plugin configuration page |
 | Locale | Simplified Chinese (source) + English |
@@ -75,7 +75,7 @@ Once installed, the plugin contributes five browser surfaces (all text shown in 
 | Cost view tab | `conversation.view` | Whole-conversation totals (main + every subagent nesting level), category totals, the per-subagent list with its depth, and the per-reply anchored ledger |
 | Per-reply cost chip | `conversation.chat.assistant-actions` | The anchored cost of one finalized reply as the row's own stat capsule — the same trigger + anchored dialog the shipped 用量 and 用时 capsules use (28px pill, hover fill, `aria-expanded` dialog above the trigger). It closes the row's stat run: after 用量 and 用时, before the timestamp, spaced by the row's own gap, and coloured by the band that priced it (green off-peak, red peak). The dialog lists the three billed categories, the band with its multiplier, the model, and the snapshot version; the slot hands over the message id, which the `sessionCostIndex` projection resolves to ledger coordinates (dash `—` when unpriced) |
 | Header pill | `conversation.session.header.utilities` | Anchored total, or a live `≈ ¥x.xx (estimate)` while streaming; click for the detail panel |
-| Plugin configuration page | `plugins.row.config` | The cost-meter row's page under 设置 → 插件 (DSH 0.2.0 hosts a plugin's own configuration there, keyed `<package>#<row id>`): per-model overrides, OpenRouter aliases, extra rest days and working days for the holiday calendar, cache-read discount, FX mode, toggles, and manual refresh. The editable fields are the schema's `volatile()` ones — the deployment fields (endpoint, credential reference, refresh cadence, trusted hosts, history cap) stay hand-edited in the profile patch, which is exactly the split DSH's configuration projection can write |
+| Plugin configuration page | `plugins.row.config` | The cost-meter row's page under 设置 → 插件 (DSH hosts a plugin's own configuration there, keyed `<package>#<row id>`): per-model overrides, OpenRouter aliases, extra rest days and working days for the holiday calendar, cache-read discount, FX mode, toggles, and manual refresh. The editable fields are the schema's `volatile()` ones — the deployment fields (endpoint, credential reference, refresh cadence, trusted hosts, history cap) stay hand-edited in the profile patch, which is exactly the split DSH's configuration projection can write |
 
 The `/cost-meter` host route serves the balance snapshot, the current pricebook snapshot (its history is deliberately omitted: each snapshot carries the full model table), and the subagent totals over GET, and applies manual refresh over POST (`{"action":"refresh"}`). Like the `/api` fence, the route only answers requests whose `Host` header names a loopback address or a declared trusted host — the DNS-rebinding-safe check. Every remote read behind it is deadline-bounded, so a resumed machine, a dropped network, or a stalled credential backend degrades one poll instead of pinning the shared in-flight refresh.
 
@@ -100,7 +100,6 @@ src/
   session-cost-index.ts         # sessionCostIndex: message id → ledger coordinates
   holidays.ts                   # Chinese statutory-holiday calendar + its deployment overrides
   subagent-cost.ts              # Subagent cost aggregation (durable tree + live-registry fallback)
-  invariant.ts                  # Route-disposer symmetry invariant companion
   client/                       # Browser half: 5 slot components + math/format/locales
 shared/
   tsdown.client.ts              # Shared tsdown preset (CSS Modules, module table, purity gate)
@@ -114,6 +113,7 @@ cordis.patch.yml                # Web-profile plugin row (mounts both halves)
 ```bash
 pnpm install
 pnpm typecheck   # tsc -b (src only)
+pnpm typecheck:test  # tsc -p tsconfig.vitest.json --noEmit (src + tests)
 pnpm test        # vitest run (hermetic, network stubbed)
 pnpm build       # tsc -b && tsdown (lib/ + lib/client.js)
 ```

@@ -40,7 +40,7 @@ npx @deepseek-ai/dsh plugin --profile web add @gamegeek-saikel/dsh-cost-meter
 npx @deepseek-ai/dsh web
 ```
 
-如果已全局安装 DSH CLI，也可以使用 `dsh` 代替 `npx @deepseek-ai/dsh`。安装到其他 profile 时，把 `web` 替换成你的 profile 名称即可。每个已发布版本都声明并已验证兼容上表所列对应通道的 DSH 发布线。开发环境要求 Node `^22.19.0 || >=24.0.0` 与 pnpm `11.7.0`。
+如果已全局安装 DSH CLI，也可以使用 `dsh` 代替 `npx @deepseek-ai/dsh`。安装到其他 profile 时，把 `web` 替换成你的 profile 名称即可。每个已发布版本都声明并已验证兼容上表所列对应通道的 DSH 发布线。bundle 以 `engines.dsh` 声明 `^0.3.0-alpha.1`、以 `engines.node` 声明 DSH 0.3 的运行时范围 `^24.22.3 || >=26.13.1`；开发使用 pnpm `11.7.0`。
 
 ## 概述
 
@@ -59,7 +59,7 @@ DeepSeek 的价格随时间变化（官方价目表、USD→CNY 汇率、2026-08
 | 成本公式 | 未命中输入 + 缓存命中（命中价）+ 缓存写入（按未命中输入价计）+ 输出，每百万 tokens，CNY |
 | 账户余额 | 官方 `GET /user/balance`，缓存 60 秒，单个有界单飞刷新（凭据解析与提供商调用合计 15 秒截止），路由带信任围栏 |
 | 路由自愈 | 浏览器按会话共享一条轮询流（无论打开多少界面都只发一条请求：空闲每分钟一次，会话运行或有子代理在跑时 4 秒一次）；每次请求 20 秒截止，失败后 5 秒重试并保留最后一次成功余额，`online` / `focus` / 页面重新可见时立即重载。宿主侧对子代理聚合计时（10 秒），卡住的日志读取不会拖住余额；路由不再下发快照历史 |
-| 子代理支持 | 沿 `subagents.listDescendants` 枚举本会话持久子代理树（子代理再派生的孙代理、已结束或已冷启动的子会话都计入，无层数上限）；账本优先取常驻会话的投影，未常驻的经 `sessionQuery.readSession` + `sessionProjections.restore` 从其持久日志冷读——因此主机重启后，旧会话的历史子代理花费同样会被补算；未挂载该服务时回退到活跃代理树 BFS |
+| 子代理支持 | 沿 `subagents.listDescendants` 枚举本会话持久子代理树（子代理再派生的孙代理、已结束或已冷启动的子会话都计入，无层数上限）；账本优先取常驻会话的投影，未常驻的经 `ctx.sessionData.open` 只读打开其持久日志并由 `sessionProjections.getProjections` 折叠——因此主机重启后，旧会话的历史子代理花费同样会被补算；未挂载该服务时回退到活跃代理树 BFS |
 | 对话总花费 | 主会话 + 全部后代子代理（任意层数）；主会话自身账本尚未就绪时仍展示子代理合计 |
 | UI 表面 | 输入框读数 · 花费标签页 · 回复小标签 · 头部胶囊（实时估算）· 插件配置页 |
 | 本地化 | 简体中文（键源）+ 英文 |
@@ -75,7 +75,7 @@ DeepSeek 的价格随时间变化（官方价目表、USD→CNY 汇率、2026-08
 | 花费标签页 | `conversation.view` | 全对话总花费（主会话 + 任意层级的子代理）、分类小计、带层级的子代理列表与逐回复锚定账本 |
 | 每条回复成本小标签 | `conversation.chat.assistant-actions` | 单条已定稿回复的锚定成本，做成与官方「用量」「用时」完全同形的统计胶囊（28px 药丸、悬停底色、`aria-expanded` 展开锚定在触发件上方的对话框）；位置收在统计串末：在「用量」「用时」之后、末尾时刻文本之前，间距沿用行自身的 gap；按计价档位着色（闲时绿、高峰红）；对话框列出三类计费、档位与倍率、模型与快照版本；插槽只给出消息 id，由 `sessionCostIndex` 投影解析为账本坐标（无价格时显示 `—`） |
 | 头部胶囊 | `conversation.session.header.utilities` | 锚定总花费；流式中显示 `预计 ¥x.xx（估算）`；点击展开详情面板 |
-| 插件配置页 | `plugins.row.config` | 设置 → 插件 中 cost-meter 行自己的配置页（DSH 0.2.0 以 `<包名>#<行 id>` 为键托管插件自带配置）：按模型覆盖价、OpenRouter 别名、节假日日历的额外休息日与工作日、缓存折扣、汇率模式、开关与立即刷新。可编辑字段即 schema 中标记 `volatile()` 的字段——部署类字段（端点、凭据引用、刷新周期、可信主机、历史上限）仍在 profile patch 中手工维护，这正是 DSH 配置投影能够写入的边界 |
+| 插件配置页 | `plugins.row.config` | 设置 → 插件 中 cost-meter 行自己的配置页（DSH 以 `<包名>#<行 id>` 为键托管插件自带配置）：按模型覆盖价、OpenRouter 别名、节假日日历的额外休息日与工作日、缓存折扣、汇率模式、开关与立即刷新。可编辑字段即 schema 中标记 `volatile()` 的字段——部署类字段（端点、凭据引用、刷新周期、可信主机、历史上限）仍在 profile patch 中手工维护，这正是 DSH 配置投影能够写入的边界 |
 
 `/cost-meter` 宿主路由通过 GET 提供余额快照、当前价格快照（快照历史有意不下发：每个快照都带完整模型表）与子代理合计；通过 POST（`{"action":"refresh"}`）执行手动刷新。与 `/api` 围栏一致，路由只应答 `Host` 头为回环地址或已声明可信主机的请求——这是防 DNS 重绑定的安全校验。路由背后的每次远程读取都有截止时间：睡眠唤醒、断网重连或凭据后端卡住时，只会让一轮轮询降级，不会把共享的单飞刷新永久钉死。
 
@@ -100,7 +100,6 @@ src/
   session-cost-index.ts         # sessionCostIndex：消息 id → 账本坐标
   holidays.ts                   # 中国法定节假日日历及其部署覆盖项
   subagent-cost.ts              # 子代理成本聚合（持久子代理树 + 活跃代理树回退）
-  invariant.ts                  # 路由释放对称性 invariant 伴生插件
   client/                       # 浏览器半区：5 个插槽组件 + 数学/格式化/本地化
 shared/
   tsdown.client.ts              # 共享 tsdown 预设（CSS Modules、模块表、纯度门）
@@ -114,6 +113,7 @@ cordis.patch.yml                # web profile 插件行（同时挂载两半）
 ```bash
 pnpm install
 pnpm typecheck   # tsc -b（仅 src）
+pnpm typecheck:test  # tsc -p tsconfig.vitest.json --noEmit（src + 测试）
 pnpm test        # vitest run（封闭式，网络 stub）
 pnpm build       # tsc -b && tsdown（lib/ + lib/client.js）
 ```

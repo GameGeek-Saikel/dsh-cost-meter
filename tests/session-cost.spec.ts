@@ -14,6 +14,13 @@ import {
   PUBLIC_BASE_URL,
   resolveApiKey,
 } from '../src/index.ts'
+import type { ResolvedConfig } from '../src/index.ts'
+import {
+  DEFAULT_FX_RATE,
+  DEFAULT_SNAPSHOT_HISTORY_LIMIT,
+  FX_API_URL,
+  OPENROUTER_MODELS_URL,
+} from '../src/pricebook.ts'
 import type { WireBalanceResponse } from '../src/types.ts'
 
 const mockFetch = vi.fn<typeof fetch>()
@@ -112,12 +119,17 @@ describe('fetchBalance', () => {
     vi.stubGlobal('fetch', mockFetch)
   })
 
-  const config = {
+  const config: ResolvedConfig = {
     apiKeyEnv: DEFAULT_API_KEY_ENV,
     baseURL: PUBLIC_BASE_URL,
     refreshMs: 60_000,
     pricingRefreshHours: 6,
     trustedHosts: [],
+    fxApiUrl: FX_API_URL,
+    defaultFxRate: DEFAULT_FX_RATE,
+    openRouterModelsUrl: OPENROUTER_MODELS_URL,
+    openRouterEnabled: true,
+    snapshotHistoryLimit: DEFAULT_SNAPSHOT_HISTORY_LIMIT,
   }
 
   it('folds a healthy provider response into an ok snapshot', async () => {

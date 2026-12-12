@@ -1,6 +1,6 @@
 /**
- * Plugin configuration page (设置 → 插件 → cost-meter 行). DSH 0.2.0 renders a
- * row's own configuration through the Plugins page's `plugins.row.config`
+ * Plugin configuration page (设置 → 插件 → cost-meter 行). DSH renders a row's
+ * own configuration through the Plugins page's `plugins.row.config`
  * slot, which dispatches the contribution twice: `view: 'summary'` supplies
  * the row's one-liner, and `view: 'page'` is the body of the page the row's
  * configure control opens — the page itself draws the title, icon, and crumb.
