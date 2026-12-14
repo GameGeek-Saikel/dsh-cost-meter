@@ -9,11 +9,14 @@
  * capsule (11px/17px, `success` off-peak / `danger` peak), the same tag
  * geometry every other tag control in the product uses.
  */
-import { memo, useEffect, useState } from 'react'
+import { memo } from 'react'
 import { Tag } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { UseProjection } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import type { ConversationCostResponse, SessionCostStep } from '../types.ts'
+import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
+import type { SessionCostStep } from '../types.ts'
+import { runningOf, useCostFeed } from './cost-feed.ts'
 import { bandForTime, costLookupFor, peakOffPeakMultiplier } from './cost-math.ts'
 import { currencySymbol, displayCurrency, formatMoney, formatMultiplier, formatTime } from './format.ts'
 import css from './CostView.module.css'
@@ -21,6 +24,8 @@ import css from './CostView.module.css'
 export type CostViewLocale = PropsLocale<'cost-meter'>['t']
 
 export interface CostViewProps {
+  /** Current Session lifecycle; present in the slot, optional in tests. */
+  useSession?: SnapshotSelectorHook<SessionSnapshot>
   useProjection: UseProjection
   sessionId: string
   t: CostViewLocale
@@ -33,34 +38,21 @@ function reasonText(step: SessionCostStep, t: CostViewLocale): string {
 
 /**
  * Indent a subagent row by its root-relative depth, so the nested delegation
- * chain reads as a chain. Depth `-1` (`0`) marks a row the runtime fallback
- * discovered, which states no distance: it keeps the top-level inset.
+ * chain reads as a chain.
  */
 function subagentIndent(depth: number): { paddingLeft: string } {
   return { paddingLeft: `${Math.max(0, depth - 1) * 14}px` }
 }
 
-export const CostView = memo(function CostView({ useProjection, sessionId, t }: CostViewProps) {
+export const CostView = memo(function CostView({ useSession, useProjection, sessionId, t }: CostViewProps) {
   const currency = displayCurrency(t as (key: string, params?: Record<string, string>) => string)
+  const useRunningSession: SnapshotSelectorHook<SessionSnapshot> = useSession ?? (() => false as never)
+  const running = useRunningSession(runningOf)
   const costCny = useProjection('sessionCost')
   const costUsd = useProjection('sessionCostUsd')
   const cost = currency === 'USD' ? costUsd : costCny
-  const [response, setResponse] = useState<ConversationCostResponse | null>(null)
+  const { response } = useCostFeed(sessionId, currency, running)
   const symbol = currencySymbol(currency)
-
-  useEffect(() => {
-    let alive = true
-    void fetch(`/cost-meter?session=${encodeURIComponent(sessionId)}&currency=${currency}`, { cache: 'no-store' })
-      .then(res => (res.ok ? res.json() as Promise<ConversationCostResponse> : null))
-      .then((data) => {
-        if (!alive || data === null) return
-        setResponse(data)
-      })
-      .catch(() => { /* the tab keeps the last good aggregation */ })
-    return () => {
-      alive = false
-    }
-  }, [sessionId, currency])
 
   const rows = cost?.steps ?? []
   const lookup = costLookupFor(cost?.totals, response?.subagents)

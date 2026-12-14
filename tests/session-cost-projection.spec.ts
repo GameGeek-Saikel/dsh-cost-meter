@@ -51,6 +51,7 @@ const init = (): SessionCostState => ({
   callRoots: {},
   lastCoords: null,
   webBillingStarted: false,
+  webBillingEnded: false,
 })
 
 function event(type: string, time: number, data: Record<string, unknown>): SessionEvent {

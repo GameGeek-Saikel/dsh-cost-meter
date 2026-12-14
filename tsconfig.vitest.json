@@ -7,5 +7,8 @@
     "noEmit": true,
     "rootDir": "."
   },
-  "include": ["src/**/*.test.ts", "tests/**/*.spec.ts", "tests/**/*.spec.tsx"]
+  // Include the whole source tree, not just the specs: ambient module
+  // declarations and augmentation modules (CSS modules, the locale map, the
+  // projection map) must be in the program or the specs see the bare types.
+  "include": ["src", "tests/**/*.spec.ts", "tests/**/*.spec.tsx"]
 }

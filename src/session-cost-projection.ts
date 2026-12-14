@@ -18,8 +18,9 @@
  * — same-step usage finalization, not a re-price: both samples anchor at
  * their own event times, and the final `assistant/message` sample is
  * authoritative. The totals subtract the replaced step and add the
- * replacement. DSH 0.1.5 absorbed the old `assistant/chunk` stream events
- * into the single `assistant/message` event (embedded `stream` + `usage`).
+ * replacement. The chat protocol carries one `assistant/message` event per
+ * finalized reply (embedded `stream` + `usage`); there is no separate chunk
+ * event to fold.
  *
  * Search / Fetch are standalone APIs billed per successful request, so the
  * same ledger also counts completed `web_search` / `web_fetch` tool calls
@@ -32,7 +33,7 @@
 
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { z } from 'zod'
-import { stepCost, type PricebookHandle, type StepUsage } from './pricebook.ts'
+import type { PricebookHandle, StepUsage } from './pricebook.ts'
 import type { SessionCostProjection, SessionCostStep, SessionCostTotals, UnpricedReason } from './types.ts'
 
 /** One Search / Fetch tool invocation waiting for its result. */
@@ -382,8 +383,8 @@ export function foldSessionCost(
   }
 
   if (type === 'tool/ptc-dispatch') {
-    // `tool/ptc-dispatch` exists in DSH 0.2.1 but is absent from the 0.2.0
-    // SessionEvent union this package still typechecks against.
+    // The PTC dispatch event is not part of the core SessionEventMap this
+    // package typechecks against; read its payload structurally.
     const data = (event as unknown as { data: { rootCallId?: unknown; parentCallId?: unknown; name?: unknown; arguments?: unknown; isError?: unknown; turn?: number; step?: number } }).data
     const web = webRequestsOf(data.name, parseArguments(data.arguments))
     if (web === null || web.requests === 0) return state

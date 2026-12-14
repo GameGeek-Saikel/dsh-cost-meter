@@ -1,12 +1,9 @@
-import tsconfigPaths from 'vite-tsconfig-paths'
 import { defineConfig } from 'vitest/config'
 
 export default defineConfig({
-  plugins: [tsconfigPaths({
-    projects: [
-      './tsconfig.vitest.json',
-    ],
-  })],
+  resolve: {
+    tsconfigPaths: true,
+  },
   server: {
     deps: {
       // Transform the @deepseek-ai SDK packages through Vite so their CSS

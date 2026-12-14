@@ -12,7 +12,6 @@ import {
   bandForTime,
   bucketOf,
   computePricebook,
-  DEFAULT_ALIASES,
   DEFAULT_CACHE_READ_DISCOUNT,
   DEFAULT_FX_RATE,
   effectiveRate,
@@ -27,7 +26,7 @@ import {
   snapshotForTime,
   stepCost,
 } from '../src/pricebook.ts'
-import { FALLBACK_CURRENT, FALLBACK_PEAK, PEAK_PRICING_START_MS, PEAK_SCHEDULE_EN, PEAK_SCHEDULE_ZH } from '../src/pricing.ts'
+import { FALLBACK_CURRENT, FALLBACK_PEAK, PEAK_PRICING_START_MS, PEAK_SCHEDULE_ZH } from '../src/pricing.ts'
 import type {
   CurrentPricing,
   ModelPrice,
@@ -195,7 +194,7 @@ describe('computePricebook priority chain', () => {
   const state = initialPricebookState()
 
   it('covers flash/pro from the official page without overrides or OpenRouter', () => {
-    const { prices, primarySource } = computePricebook(state, { current: OFFICIAL.current, peak: OFFICIAL.peak }, null, 7.2, 7.2)
+    const { prices, primarySource } = computePricebook(state, { current: OFFICIAL.current, peak: OFFICIAL.peak, schedule: OFFICIAL.schedule }, null, 7.2)
     expect(primarySource).toBe('official')
     expect(prices.flash?.source).toBe('official')
     expect(prices.flash?.single).toEqual(FALLBACK_CURRENT.flash)
@@ -215,8 +214,8 @@ describe('computePricebook priority chain', () => {
     // The combined page has no legacy table; current only carries off-peak.
     const { prices } = computePricebook(
       state,
-      { current: updatedCurrent, peak: updatedPeak },
-      null, 7.2, 7.2,
+      { current: updatedCurrent, peak: updatedPeak, schedule: OFFICIAL.schedule },
+      null, 7.2,
     )
     expect(prices.flash?.single).toEqual(FALLBACK_CURRENT.flash)
     const vision = prices['deepseek-v4-flash-vision-exp']
@@ -230,7 +229,7 @@ describe('computePricebook priority chain', () => {
     // The 2026-09-10 page carries a flash and a pro column only; its footnote
     // states `deepseek-v4-flash-vision-exp` is served by V4.1-Flash and billed
     // at the Flash price. No vision-specific key may therefore be created.
-    const { prices } = computePricebook(state, { current: FALLBACK_CURRENT, peak: FALLBACK_PEAK }, null, 7.2, 7.2)
+    const { prices } = computePricebook(state, { current: FALLBACK_CURRENT, peak: FALLBACK_PEAK, schedule: OFFICIAL.schedule }, null, 7.2)
     expect(prices['deepseek-v4-flash-vision-exp']).toBeUndefined()
     const handle = handleWith({ ...initialPricebookState(), snapshots: [snapshotFixture(1, 0, prices)] })
     for (const model of ['deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp']) {
@@ -242,7 +241,7 @@ describe('computePricebook priority chain', () => {
 
   it('marks the fallback source when the official fetch failed', () => {
     const { prices, primarySource } = computePricebook(
-      state, { current: FALLBACK_CURRENT, error: 'ECONNREFUSED' }, null, 7.2, 7.2,
+      state, { current: FALLBACK_CURRENT, error: 'ECONNREFUSED', schedule: OFFICIAL.schedule }, null, 7.2,
     )
     expect(primarySource).toBe('fallback')
     expect(prices.flash?.source).toBe('fallback')
@@ -251,13 +250,13 @@ describe('computePricebook priority chain', () => {
   })
 
   it('lets manual overrides win over official prices', () => {
-    const withOverride = {
+    const withOverride: PricebookState = {
       ...state,
       overrides: {
         'deepseek-v4-flash': { source: 'manual', single: { cacheReadPerMillion: 0.1, inputPerMillion: 5, outputPerMillion: 10 } },
       },
     }
-    const { prices, primarySource } = computePricebook(withOverride, { current: OFFICIAL.current, peak: OFFICIAL.peak }, null, 7.2, 7.2)
+    const { prices, primarySource } = computePricebook(withOverride, { current: OFFICIAL.current, peak: OFFICIAL.peak, schedule: OFFICIAL.schedule }, null, 7.2)
     expect(primarySource).toBe('manual')
     expect(prices['deepseek-v4-flash']?.source).toBe('manual')
     expect(prices['deepseek-v4-flash']?.single?.inputPerMillion).toBe(5)
@@ -272,7 +271,7 @@ describe('computePricebook priority chain', () => {
         'anthropic/claude-sonnet-4': { inputPerMillionUsd: 3, outputPerMillionUsd: 15 },
       },
     }
-    const { prices } = computePricebook(state, { current: OFFICIAL.current, peak: OFFICIAL.peak }, openrouter, 7.2, 7.2)
+    const { prices } = computePricebook(state, { current: OFFICIAL.current, peak: OFFICIAL.peak, schedule: OFFICIAL.schedule }, openrouter, 7.2)
     // deepseek/deepseek-chat aliases to deepseek-v4-flash which has a domestic price: skipped.
     expect(prices['deepseek-v4-flash']?.source).not.toBe('openrouter')
     // The anthropic model has no domestic price: OpenRouter fills it, converted to CNY.
@@ -286,14 +285,14 @@ describe('computePricebook priority chain', () => {
   it('falls back to the default rate when no fx result exists', () => {
     const withFx = { ...state, fx: { mode: 'auto' as const, manualRate: 7.5 } }
     const openrouter = { usdPrices: { 'anthropic/claude-sonnet-4': { inputPerMillionUsd: 1, outputPerMillionUsd: 2 } } }
-    const { prices } = computePricebook(withFx, { current: OFFICIAL.current, peak: OFFICIAL.peak }, openrouter, effectiveRate(withFx.fx, DEFAULT_FX_RATE), DEFAULT_FX_RATE)
+    const { prices } = computePricebook(withFx, { current: OFFICIAL.current, peak: OFFICIAL.peak, schedule: OFFICIAL.schedule }, openrouter, effectiveRate(withFx.fx, DEFAULT_FX_RATE))
     expect(prices['anthropic/claude-sonnet-4']?.single?.inputPerMillion).toBeCloseTo(7.5)
   })
 
   it('respects the alias map for OpenRouter canonical keys', () => {
     const withAlias = { ...state, aliases: { 'custom/deepseek-r2': 'deepseek-v4-pro' } }
     const openrouter = { usdPrices: { 'custom/deepseek-r2': { inputPerMillionUsd: 0.5, outputPerMillionUsd: 1 } } }
-    const { prices } = computePricebook(withAlias, { current: OFFICIAL.current, peak: OFFICIAL.peak }, openrouter, 7.2, 7.2)
+    const { prices } = computePricebook(withAlias, { current: OFFICIAL.current, peak: OFFICIAL.peak, schedule: OFFICIAL.schedule }, openrouter, 7.2)
     // The alias resolves to pro which HAS a domestic price (the pro pricing key) — still skipped.
     expect(prices.pro?.source).toBe('official')
     expect(prices['custom/deepseek-r2']).toBeUndefined()
@@ -444,7 +443,7 @@ describe('PricebookHandle refresh and mutation', () => {
     const handle = handleWith(initialPricebookState())
     await handle.refresh({ official: OFFICIAL })
     handle.applySettings({
-      overrides: { 'deepseek-v4-flash': { single: { cacheReadPerMillion: 0.01, inputPerMillion: 0.5, outputPerMillion: 1 } } },
+      overrides: { 'deepseek-v4-flash': { source: 'manual', single: { cacheReadPerMillion: 0.01, inputPerMillion: 0.5, outputPerMillion: 1 } } },
       cacheReadDiscount: 0.4,
       fxMode: 'manual',
       manualRate: 8.0,
@@ -515,11 +514,11 @@ describe('PricebookHandle refresh and mutation', () => {
 
 describe('fetchFxRate / fetchOpenRouter', () => {
   it('parses rates.CNY from the free endpoint', async () => {
-    const fetchImpl = async () => ({
+    const fetchImpl = (async () => ({
       ok: true,
       status: 200,
       json: async () => ({ rates: { USD: 1, CNY: 7.32 } }),
-    }) as unknown as typeof fetch
+    })) as unknown as typeof fetch
     expect(await fetchFxRate(fetchImpl)).toEqual({ rate: 7.32 })
   })
 
@@ -531,7 +530,7 @@ describe('fetchFxRate / fetchOpenRouter', () => {
   })
 
   it('folds the OpenRouter directory into USD-per-1M buckets, keeping every priced entry', async () => {
-    const fetchImpl = async () => ({
+    const fetchImpl = (async () => ({
       ok: true,
       status: 200,
       json: async () => ({
@@ -542,8 +541,8 @@ describe('fetchFxRate / fetchOpenRouter', () => {
           { id: 'broken', pricing: { prompt: 'x', completion: 'y' } },
         ],
       }),
-    }) as unknown as typeof fetch
-    const result = await fetchOpenRouter(fetchImpl, 'https://or.invalid', 5000, DEFAULT_ALIASES)
+    })) as unknown as typeof fetch
+    const result = await fetchOpenRouter(fetchImpl, 'https://or.invalid', 5000)
     expect(result.error).toBeUndefined()
     expect(result.usdPrices['deepseek/deepseek-chat']).toEqual({ inputPerMillionUsd: 140_000, outputPerMillionUsd: 280_000 })
     expect(result.usdPrices['anthropic/claude-sonnet-4']).toEqual({ inputPerMillionUsd: 3_000_000, outputPerMillionUsd: 15_000_000 })

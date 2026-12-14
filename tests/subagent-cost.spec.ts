@@ -1,7 +1,7 @@
 /**
  * Subagent aggregation coverage: the durable session-backed tree
  * (`subagents.listDescendants`: nested delegation, settled children, cold
- * sessions, live-preferred dedupe), the runtime ownership walk that backs a
+ * sessions, live-preferred dedupe), the live-agent fallback that backs a
  * deployment without a subagents service, and the totals summation.
  */
 
@@ -14,49 +14,79 @@ import {
   type SubagentProjectionsService,
   type SubagentSessionsService,
   type SubagentTreeService,
+  type SubagentAgent,
 } from '../src/subagent-cost.ts'
+import type { Session } from '@deepseek-ai/dsh-session'
 import type { SessionCostTotals } from '../src/types.ts'
 
 const ZERO: SessionCostTotals = { uncachedCost: 0, cacheReadCost: 0, outputCost: 0, cost: 0, pricedSteps: 0, unpricedSteps: 0, steps: 0, webCost: 0, searchRequests: 0, fetchRequests: 0 }
 const TOTALS_A: SessionCostTotals = { uncachedCost: 1, cacheReadCost: 0.1, outputCost: 2, cost: 3.1, pricedSteps: 2, unpricedSteps: 0, steps: 2, webCost: 0.01, searchRequests: 2, fetchRequests: 0 }
 const TOTALS_B: SessionCostTotals = { uncachedCost: 0.5, cacheReadCost: 0, outputCost: 1, cost: 1.5, pricedSteps: 1, unpricedSteps: 0, steps: 1, webCost: 0.005, searchRequests: 1, fetchRequests: 0 }
 
-interface FakeSession { id: string }
+interface FakeSession {
+  id: string
+  header: { origin?: 'subagent' | 'side'; parentSession?: string }
+}
 
-/** Build a fake agent tree (parents → children) plus per-session ledgers. */
+/**
+ * Build a fake live agent tree plus per-session ledgers. The fallback reads
+ * the durable lineage every Session header records (`origin` +
+ * `parentSession`); it never asks the registry for ownership.
+ */
 function makeTree(
   parents: Record<string, string[]>,
   ledgers: Record<string, SessionCostTotals>,
+  extras: string[] = [],
 ): {
   agents: SubagentAgentsService
   sessions: SubagentSessionsService
   projections: SubagentProjectionsService
 } {
+  const sessionOf = new Map<string, FakeSession>()
+  const makeSession = (id: string, parentSession?: string): FakeSession => {
+    const session: FakeSession = {
+      id,
+      header: parentSession === undefined ? {} : { origin: 'subagent', parentSession },
+    }
+    sessionOf.set(id, session)
+    return session
+  }
+  const roots = Object.keys(parents)
   const agents = new Map<string, { session: FakeSession }>()
-  const ownerOf = new Map<string, { session: FakeSession }>()
-  // Create every agent once, then wire ownership with the SAME objects.
-  const ids = new Set([...Object.keys(parents), ...Object.values(parents).flat()])
-  for (const id of ids) agents.set(id, { session: { id } })
+  for (const id of [...roots, ...Object.values(parents).flat()]) {
+    if (!agents.has(id)) agents.set(id, { session: makeSession(id) })
+  }
   for (const [parent, children] of Object.entries(parents)) {
-    const parentAgent = agents.get(parent)!
-    for (const child of children) ownerOf.set(child, parentAgent)
+    for (const child of children) {
+      agents.set(child, { session: makeSession(child, parent) })
+    }
+  }
+  // Ordinary live Agents of other conversations: they carry no `origin` and
+  // belong to no tree below the root under test.
+  for (const id of extras) {
+    agents.set(id, { session: makeSession(id) })
   }
   const sessions = new Map<string, FakeSession>()
-  for (const id of Object.keys(ledgers)) sessions.set(id, { id })
+  for (const id of Object.keys(ledgers)) {
+    sessions.set(id, sessionOf.get(id) ?? makeSession(id))
+  }
   return {
     agents: {
-      get: (id: string) => agents.get(id) as unknown,
-      isOwnedBy: (id: string, owner: { session: unknown }) => ownerOf.get(id) === owner,
-      list: () => [...agents.values()] as unknown,
+      get: (id: string) => agents.get(id) as unknown as SubagentAgent | undefined,
+      list: () => [...agents.values()] as unknown as SubagentAgent[],
     },
     sessions: {
-      get: (id: string) => sessions.get(id) as unknown,
-      list: () => [...sessions.values()] as unknown,
+      get: (id: string) => sessions.get(id) as unknown as Session | undefined,
+      list: () => [...sessions.values()] as unknown as Session[],
     },
     projections: {
-      snapshot: (session: FakeSession) => {
-        const totals = ledgers[String(session.id)]
-        return { values: totals === undefined ? {} : { sessionCost: { model: null, steps: [], totals } } }
+      getProjections: (subject) => {
+        const totals = ledgers[String((subject as { id?: unknown }).id)]
+        return {
+          asOfSeq: -1,
+          meta: {},
+          values: totals === undefined ? {} : { sessionCost: { model: null, steps: [], totals } },
+        }
       },
     },
   }
@@ -82,19 +112,23 @@ function makeDurableTree(
   const throwing = new Set(options.throwing ?? [])
   const live = new Set(['root', ...Object.keys(ledgers)])
   for (const id of missing) live.delete(id)
-  const sessions: FakeSession[] = [...live].map(id => ({ id }))
+  const sessions: FakeSession[] = [...live].map(id => ({ id, header: {} }))
   const calls: string[] = []
   return {
     sessions: {
-      get: (id: string) => sessions.find(session => session.id === id) as unknown,
-      list: () => sessions as unknown,
+      get: (id: string) => sessions.find(session => session.id === id) as unknown as Session | undefined,
+      list: () => sessions as unknown as Session[],
     },
     projections: {
-      snapshot: (session: FakeSession) => {
-        const id = String(session.id)
+      getProjections: (subject) => {
+        const id = String((subject as { id?: unknown }).id)
         if (throwing.has(id)) throw new Error(`fold failed for ${id}`)
         const totals = ledgers[id]
-        return { values: totals === undefined ? {} : { sessionCost: { model: null, steps: [], totals } } }
+        return {
+          asOfSeq: -1,
+          meta: {},
+          values: totals === undefined ? {} : { sessionCost: { model: null, steps: [], totals } },
+        }
       },
     },
     subagents: {
@@ -172,7 +206,11 @@ describe('collectSubagentCosts — durable session-backed tree', () => {
   it('reads the currency-specific projection key', async () => {
     const sessions: SubagentSessionsService = { get: () => ({ id: 'child' }) as never, list: () => [{ id: 'child' }] as never }
     const projections: SubagentProjectionsService = {
-      snapshot: () => ({ values: { sessionCostUsd: { model: null, steps: [], totals: TOTALS_B } } }) as never,
+      getProjections: () => ({
+        asOfSeq: 0,
+        meta: {},
+        values: { sessionCostUsd: { model: null, steps: [], totals: TOTALS_B } },
+      }) as never,
     }
     const subagents: SubagentTreeService = { listDescendants: async () => [{ kind: 'child', id: 'child', parentId: 'root', depth: 1 }] }
     const result = await collectSubagentCosts('root', undefined, sessions, projections, 'sessionCostUsd', subagents)
@@ -186,7 +224,7 @@ describe('collectSubagentCosts — durable session-backed tree', () => {
   })
 })
 
-describe('collectSubagentCosts — runtime ownership fallback', () => {
+describe('collectSubagentCosts — live-agent fallback', () => {
   it('collects one-level children with their totals', async () => {
     const { agents, sessions, projections } = makeTree(
       { root: ['child-a', 'child-b'] },
@@ -196,8 +234,9 @@ describe('collectSubagentCosts — runtime ownership fallback', () => {
     expect(result).toHaveLength(2)
     expect(result.map(entry => entry.sessionId).sort()).toEqual(['child-a', 'child-b'])
     expect(result.find(entry => entry.sessionId === 'child-a')?.totals.cost).toBeCloseTo(3.1)
-    // The runtime relation states no root-relative distance.
-    expect(result.every(entry => entry.depth === -1)).toBe(true)
+    // Distance comes from the durable parentSession chain, so nested rows indent.
+    expect(result.every(entry => entry.depth === 1)).toBe(true)
+    expect(result.every(entry => entry.parentId === 'root')).toBe(true)
   })
 
   it('walks multi-level delegation chains (grandchildren included)', async () => {
@@ -208,12 +247,26 @@ describe('collectSubagentCosts — runtime ownership fallback', () => {
     const result = await collectSubagentCosts('root', agents, sessions, projections)
     expect(result).toHaveLength(2)
     expect(result.map(entry => entry.sessionId).sort()).toEqual(['child-a', 'grandchild'])
+    expect(result.map(entry => entry.depth).sort()).toEqual([1, 2])
   })
 
   it('returns empty for an unknown root or no live descendants', async () => {
     const { agents, sessions, projections } = makeTree({ root: [] }, {})
     expect(await collectSubagentCosts('missing', agents, sessions, projections)).toEqual([])
     expect(await collectSubagentCosts('root', agents, sessions, projections)).toEqual([])
+  })
+
+  it('ignores unrelated live agents and ordinary forks', async () => {
+    const { agents, sessions, projections } = makeTree(
+      { root: ['child-a'], other: ['stranger'] },
+      { 'child-a': TOTALS_A, stranger: TOTALS_B },
+      ['side-agent'],
+    )
+    // A registry that only offers get/list must still yield the tree below
+    // the requested root.
+    expect(Object.keys(agents).sort()).toEqual(['get', 'list'])
+    const result = await collectSubagentCosts('root', agents, sessions, projections)
+    expect(result.map(entry => entry.sessionId)).toEqual(['child-a'])
   })
 
   it('skips descendant sessions whose projection has no cost ledger yet', async () => {
@@ -224,6 +277,32 @@ describe('collectSubagentCosts — runtime ownership fallback', () => {
     const result = await collectSubagentCosts('root', agents, sessions, projections)
     expect(result).toHaveLength(1)
     expect(result[0]?.sessionId).toBe('child-a')
+  })
+
+  it('never discards durable rows when the live walk fails', async () => {
+    const tree = makeDurableTree([{ id: 'child', parentId: 'root', depth: 1 }], { child: TOTALS_A })
+    const brokenAgents = {
+      get: () => ({ session: { id: 'root' } }),
+      list: () => { throw new Error('registry unavailable') },
+    } as unknown as SubagentAgentsService
+    const result = await collectSubagentCosts('root', brokenAgents, tree.sessions, tree.projections, 'sessionCost', tree.subagents)
+    expect(result.map(entry => entry.sessionId)).toEqual(['child'])
+    expect(result[0]?.totals.cost).toBeCloseTo(3.1)
+  })
+
+  it('marks a child whose Agent is inside a turn as active', async () => {
+    const tree = makeDurableTree(
+      [{ id: 'busy', parentId: 'root', depth: 1 }, { id: 'idle', parentId: 'root', depth: 1 }],
+      { busy: TOTALS_A, idle: TOTALS_B },
+    )
+    const agents = {
+      get: (id: string) => (id === 'busy' ? { session: { id } as never, status: 'running' } : undefined),
+      list: () => [],
+    } as unknown as SubagentAgentsService
+    const result = await collectSubagentCosts('root', agents, tree.sessions, tree.projections, 'sessionCost', tree.subagents)
+    // The browser polls fast while any row is active.
+    expect(result.find(entry => entry.sessionId === 'busy')?.active).toBe(true)
+    expect(result.find(entry => entry.sessionId === 'idle')?.active).toBeUndefined()
   })
 })
 
@@ -241,25 +320,29 @@ describe('collectSubagentCosts — cold ledger restore', () => {
     const unreadable = new Set(options.unreadable ?? [])
     const failing = new Set(options.failing ?? [])
     const restored: string[] = []
+    const opened: string[] = []
     return {
       restored,
+      opened,
       sessions: { get: () => undefined, list: () => [] } as SubagentSessionsService,
       projections: {
-        snapshot: () => ({ values: {} }) as never,
-        restore: (_checkpoint: Record<string, unknown>, events: readonly unknown[], _baseSeq: unknown) => {
-          // The stored log is identified by its first event, which the fake
-          // query stamps with the session id.
-          const sessionId = String((events[0] as { sessionId: string }).sessionId)
+        getProjections: (subject: { sessionId?: string }) => {
+          // The opened data is identified by the session id the fake provider
+          // stamped on it.
+          const sessionId = String(subject.sessionId)
           restored.push(sessionId)
-          if (failing.has(sessionId)) throw new Error(`fold failed for ${sessionId}`)
+          if (failing.has(sessionId)) {
+            return { asOfSeq: 0, meta: {}, values: {}, error: new Error(`fold failed for ${sessionId}`) }
+          }
           const totals = logs[sessionId]
-          return { snapshot: { asOfSeq: events.length - 1, values: totals === undefined ? {} : { sessionCost: { totals } } } }
+          return { asOfSeq: 0, meta: {}, values: totals === undefined ? {} : { sessionCost: { totals } } }
         },
       } as unknown as SubagentProjectionsService,
-      query: {
-        readSession: async (sessionId: string) => {
+      sessionData: {
+        open: async (sessionId: string) => {
           if (unreadable.has(sessionId)) throw new Error(`cannot read ${sessionId}`)
-          return { session: { id: sessionId } as never, inheritedEventCount: 0, events: [{ sessionId } as never] }
+          opened.push(sessionId)
+          return { sessionId } as never
         },
       },
       subagents: {
@@ -283,19 +366,20 @@ describe('collectSubagentCosts — cold ledger restore', () => {
       tree.projections,
       'sessionCost',
       tree.subagents,
-      tree.query,
+      tree.sessionData,
     )
     expect(result.map(entry => entry.sessionId)).toEqual(['cold-child', 'cold-grandchild'])
     expect(result.map(entry => entry.depth)).toEqual([1, 2])
     expect(sumTotals(result.map(entry => entry.totals)).cost).toBeCloseTo(4.6)
-    // The stored log is folded at seq 0 with an empty checkpoint.
+    // Each stored log is opened for reading and folded once.
     expect(tree.restored).toEqual(['cold-child', 'cold-grandchild'])
+    expect(tree.opened).toEqual(['cold-child', 'cold-grandchild'])
   })
 
   it('reuses a recent cold fold instead of refolding the same log', async () => {
     const tree = makeColdTree([{ id: 'cached-child', parentId: 'root', depth: 1 }], { 'cached-child': TOTALS_A })
-    await collectSubagentCosts('root', undefined, tree.sessions, tree.projections, 'sessionCost', tree.subagents, tree.query)
-    await collectSubagentCosts('root', undefined, tree.sessions, tree.projections, 'sessionCost', tree.subagents, tree.query)
+    await collectSubagentCosts('root', undefined, tree.sessions, tree.projections, 'sessionCost', tree.subagents, tree.sessionData)
+    await collectSubagentCosts('root', undefined, tree.sessions, tree.projections, 'sessionCost', tree.subagents, tree.sessionData)
     expect(tree.restored).toEqual(['cached-child'])
   })
 
@@ -310,9 +394,9 @@ describe('collectSubagentCosts — cold ledger restore', () => {
       { failing: ['broken'] },
     )
     // 'unreadable' must be listed but absent from the log reader's failures.
-    tree.query.readSession = (async (sessionId: string) => {
+    tree.sessionData.open = (async (sessionId: string) => {
       if (sessionId === 'unreadable') throw new Error('pruned')
-      return { session: { id: sessionId } as never, inheritedEventCount: 0, events: [{ sessionId } as never] }
+      return { sessionId } as never
     }) as never
 
     const result = await collectSubagentCosts(
@@ -322,7 +406,7 @@ describe('collectSubagentCosts — cold ledger restore', () => {
       tree.projections,
       'sessionCost',
       tree.subagents,
-      tree.query,
+      tree.sessionData,
     )
     expect(result.map(entry => entry.sessionId)).toEqual(['fine'])
     expect(result[0]?.totals.cost).toBeCloseTo(1.5)
@@ -338,7 +422,7 @@ describe('collectSubagentCosts — cold ledger restore', () => {
       projections,
       'sessionCost',
       { listDescendants: async () => [{ kind: 'child', id: 'child', parentId: 'root', depth: 1 }] },
-      { readSession: async (id: string) => { reads.push(id); return { session: {} as never, inheritedEventCount: 0, events: [] } } },
+      { open: async (id: string) => { reads.push(id); return {} as never } },
     )
     expect(result.map(entry => entry.sessionId)).toEqual(['child'])
     expect(result[0]?.totals.cost).toBeCloseTo(3.1)
@@ -367,13 +451,13 @@ describe('collectSubagentCosts — durable listing plus runtime registry', () =>
       tree.subagents,
     )
     expect(result.map(entry => entry.sessionId).sort()).toEqual(['durable-child', 'runtime-child'])
-    expect(result.find(entry => entry.sessionId === 'runtime-child')?.depth).toBe(-1)
+    expect(result.find(entry => entry.sessionId === 'runtime-child')?.depth).toBe(1)
   })
 
   it('falls back to the live registry when the durable listing fails', async () => {
     const runtime = makeTree({ root: ['child'] }, { child: TOTALS_A })
     const subagents: SubagentTreeService = {
-      listDescendants: async () => { throw new Error('sessionQuery unavailable') },
+      listDescendants: async () => { throw new Error('session data unavailable') },
     }
     const result = await collectSubagentCosts('root', runtime.agents, runtime.sessions, runtime.projections, 'sessionCost', subagents)
     expect(result.map(entry => entry.sessionId)).toEqual(['child'])
