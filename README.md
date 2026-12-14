@@ -40,7 +40,7 @@ Then start the harness:
 npx @deepseek-ai/dsh web
 ```
 
-If you have the DSH CLI installed globally, you can also use `dsh` instead of `npx @deepseek-ai/dsh`. To install into another profile, replace `web` with your profile name. Each published version declares and is verified against the DSH line its channel names above. The bundle declares `engines.dsh` `^0.3.0-alpha.1` and `engines.node` `^24.22.3 || >=26.13.1`, the DSH 0.3 runtime range; development uses pnpm `11.7.0`.
+If you have the DSH CLI installed globally, you can also use `dsh` instead of `npx @deepseek-ai/dsh`. To install into another profile, replace `web` with your profile name. Each published version declares and is verified against the DSH line its channel names above. The bundle declares `engines.dsh` `~0.3.0-rc.1` and `engines.node` `^24.22.3 || >=26.13.1`, the DSH 0.3 runtime range; development uses pnpm `11.7.0`.
 
 ## Overview
 
