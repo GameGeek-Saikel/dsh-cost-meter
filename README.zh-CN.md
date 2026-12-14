@@ -40,7 +40,7 @@ npx @deepseek-ai/dsh plugin --profile web add @gamegeek-saikel/dsh-cost-meter
 npx @deepseek-ai/dsh web
 ```
 
-如果已全局安装 DSH CLI，也可以使用 `dsh` 代替 `npx @deepseek-ai/dsh`。安装到其他 profile 时，把 `web` 替换成你的 profile 名称即可。每个已发布版本都声明并已验证兼容上表所列对应通道的 DSH 发布线。bundle 以 `engines.dsh` 声明 `^0.3.0-alpha.1`、以 `engines.node` 声明 DSH 0.3 的运行时范围 `^24.22.3 || >=26.13.1`；开发使用 pnpm `11.7.0`。
+如果已全局安装 DSH CLI，也可以使用 `dsh` 代替 `npx @deepseek-ai/dsh`。安装到其他 profile 时，把 `web` 替换成你的 profile 名称即可。每个已发布版本都声明并已验证兼容上表所列对应通道的 DSH 发布线。bundle 以 `engines.dsh` 声明 `~0.3.0-rc.2`、以 `engines.node` 声明 DSH 0.3 的运行时范围 `^24.22.3 || >=26.13.1`；开发使用 pnpm `11.7.0`。
 
 ## 概述
 
