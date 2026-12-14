@@ -2,7 +2,7 @@
  * The `sessionCostIndex` projection unit: durable assistant-message id →
  * ledger coordinates.
  *
- * DSH 0.1.5 renders the per-reply extension inside the completed Turn's action
+ * The chat renders the per-reply extension inside the completed Turn's action
  * row (`conversation.chat.assistant-actions`) and hands that slot only the
  * finalized message id, while the anchored cost ledger is keyed by
  * (turn, step). This index bridges the two.
@@ -18,7 +18,7 @@
 
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { z } from 'zod'
-import type { SessionCostCoordinates, SessionCostIndex } from './types.ts'
+import type { SessionCostIndex } from './types.ts'
 
 /** Internal fold state; the wire view is the identical shape. */
 export type SessionCostIndexState = SessionCostIndex

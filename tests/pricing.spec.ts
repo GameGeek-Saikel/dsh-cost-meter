@@ -255,11 +255,11 @@ describe('updated 2026-08-21 combined table', () => {
   })
 
   it('folds the updated zh page into a clean official snapshot', async () => {
-    const fetchImpl = async () => ({
+    const fetchImpl = (async () => ({
       ok: true,
       status: 200,
       text: async () => PAGE_HTML_2026_ZH,
-    }) as unknown as typeof fetch
+    })) as unknown as typeof fetch
     const snapshot = await fetchPricing(fetchImpl)
     expect(snapshot.error).toBeUndefined()
     expect(snapshot.current.vision).toEqual(snapshot.current.flash)
@@ -271,11 +271,11 @@ describe('updated 2026-08-21 combined table', () => {
   })
 
   it('folds the updated en page into a clean USD snapshot', async () => {
-    const fetchImpl = async () => ({
+    const fetchImpl = (async () => ({
       ok: true,
       status: 200,
       text: async () => PAGE_HTML_2026_EN,
-    }) as unknown as typeof fetch
+    })) as unknown as typeof fetch
     const snapshot = await fetchPricing(fetchImpl, 15_000, 'en')
     expect(snapshot.error).toBeUndefined()
     expect(snapshot.current.vision).toEqual(snapshot.current.flash)
@@ -326,11 +326,11 @@ describe('current 2026-09-10 combined table (flash + pro, weekday-only peak)', (
   })
 
   it('folds the current zh page into a snapshot that matches the built-in fallback', async () => {
-    const fetchImpl = async () => ({
+    const fetchImpl = (async () => ({
       ok: true,
       status: 200,
       text: async () => PAGE_HTML_2026_09_ZH,
-    }) as unknown as typeof fetch
+    })) as unknown as typeof fetch
     const snapshot = await fetchPricing(fetchImpl)
     expect(snapshot.error).toBeUndefined()
     // Drift guard: the built-ins price every snapshot taken while the page is
@@ -348,11 +348,11 @@ describe('current 2026-09-10 combined table (flash + pro, weekday-only peak)', (
   })
 
   it('folds the current en page into a USD snapshot that matches the built-in fallback', async () => {
-    const fetchImpl = async () => ({
+    const fetchImpl = (async () => ({
       ok: true,
       status: 200,
       text: async () => PAGE_HTML_2026_09_EN,
-    }) as unknown as typeof fetch
+    })) as unknown as typeof fetch
     const snapshot = await fetchPricing(fetchImpl, 15_000, 'en')
     expect(snapshot.error).toBeUndefined()
     expect(snapshot.current.flash).toEqual(FALLBACK_PEAK_USD.flash.offPeak)
@@ -396,11 +396,11 @@ describe('parsePeakSchedule', () => {
 
 describe('fetchPricing', () => {
   it('folds a healthy page into a snapshot with effective prices', async () => {
-    const fetchImpl = async () => ({
+    const fetchImpl = (async () => ({
       ok: true,
       status: 200,
       text: async () => PAGE_HTML,
-    }) as unknown as typeof fetch
+    })) as unknown as typeof fetch
     const snapshot = await fetchPricing(fetchImpl)
     expect(snapshot.current.flash).toEqual(FALLBACK_CURRENT.flash)
     expect(snapshot.peak?.pro.peak.outputPerMillion).toBe(27)
@@ -409,11 +409,11 @@ describe('fetchPricing', () => {
   })
 
   it('folds the English page into a USD snapshot when locale is en', async () => {
-    const fetchImpl = vi.fn(async () => ({
+    const fetchImpl = vi.fn((async () => ({
       ok: true,
       status: 200,
       text: async () => PAGE_HTML_EN,
-    }) as unknown as typeof fetch)
+    })) as unknown as typeof fetch)
     const snapshot = await fetchPricing(fetchImpl, 15_000, 'en')
     expect(snapshot.currency).toBe('USD')
     expect(snapshot.current.flash.inputPerMillion).toBe(0.22)
@@ -440,11 +440,11 @@ describe('fetchPricing', () => {
   })
 
   it('degrades to the built-in list when the table is unparsable', async () => {
-    const fetchImpl = async () => ({
+    const fetchImpl = (async () => ({
       ok: true,
       status: 200,
       text: async () => '<html>no prices here</html>',
-    }) as unknown as typeof fetch
+    })) as unknown as typeof fetch
     const snapshot = await fetchPricing(fetchImpl)
     expect(snapshot.current).toEqual(FALLBACK_CURRENT)
     expect(snapshot.error).toBe('pricing table not found')

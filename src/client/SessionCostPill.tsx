@@ -21,14 +21,12 @@ import { Tag } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { UseProjection } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
-import type { ConversationSnapshot } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 // Type-only: merges the contextPressure key into SessionProjectionMap.
 import type {} from '@deepseek-ai/dsh-token-meter/client'
-import type { ConversationCostResponse, SessionCostProjection } from '../types.ts'
-import { bandForTime, blocksOutputTokens, bucketAt, cacheReadRatioOf, costLookupFor, estimateCost, peakOffPeakMultiplier } from './cost-math.ts'
+import { bandForTime, bucketAt, cacheReadRatioOf, costLookupFor, estimateCost, peakOffPeakMultiplier } from './cost-math.ts'
 import { currencySymbol, displayCurrency, formatMoney, formatMultiplier, formatTime } from './format.ts'
-import { ENDPOINT, REFRESH_MS } from './SessionCostLine.tsx'
+import { runningOf, useCostFeed } from './cost-feed.ts'
 import css from './SessionCostPill.module.css'
 
 export type PillLocale = PropsLocale<'cost-meter'>['t']
@@ -38,11 +36,6 @@ export interface SessionCostPillProps {
   useProjection: UseProjection
   sessionId: string
   t: PillLocale
-}
-
-/** Read the session's running flag (the pill's estimate gate). */
-function runningOf(snapshot: SessionSnapshot): boolean {
-  return snapshot.running
 }
 
 /** Close the popover on outside clicks or Escape (product detail-panel posture). */
@@ -74,36 +67,12 @@ export const SessionCostPill = memo(function SessionCostPill({ useSession, usePr
   const cost = currency === 'USD' ? costUsd : costCny
   const pressure = useProjection('contextPressure')
   const running = useSession(runningOf)
-  // DSH 0.1.5 no longer exposes the streaming partial message to plugins
-  // (streams are folded into the durable assistant/message event); the live
-  // estimate therefore projects the running reply's input side only and
-  // leaves its output unestimated.
-  const partial = null
+  // The client contract exposes finalized messages only, so the live estimate
+  // projects the running reply's input side and leaves its output unestimated.
   const [open, setOpen] = useState(false)
-  const [response, setResponse] = useState<ConversationCostResponse | null>(null)
+  const { response } = useCostFeed(sessionId, currency, running)
   const wrapRef = useRef<HTMLDivElement | null>(null)
   useDismissOutside(open, () => setOpen(false), wrapRef)
-
-  useEffect(() => {
-    let alive = true
-    let timer: number | undefined
-    const endpoint = `${ENDPOINT}?session=${encodeURIComponent(sessionId)}&currency=${currency}`
-    const load = (): void => {
-      void fetch(endpoint, { cache: 'no-store' })
-        .then(res => (res.ok ? res.json() as Promise<ConversationCostResponse> : null))
-        .then((data) => {
-          if (!alive || data === null) return
-          setResponse(data)
-        })
-        .catch(() => { /* the pill keeps the last good pricebook */ })
-    }
-    load()
-    timer = window.setInterval(load, REFRESH_MS)
-    return () => {
-      alive = false
-      if (timer !== undefined) window.clearInterval(timer)
-    }
-  }, [sessionId, currency])
 
   const projection = cost
   const model = projection?.model ?? null
@@ -129,7 +98,7 @@ export const SessionCostPill = memo(function SessionCostPill({ useSession, usePr
     const outputTokens = 0
     const stepEstimate = estimateCost(bucket, inputTokens, cachedRatio, outputTokens)
     return (combined?.cost ?? 0) + stepEstimate
-  }, [running, projection, combined, snapshot, schedule, model, pressure, partial, currency])
+  }, [running, projection, combined, snapshot, schedule, model, pressure, currency])
 
   // Absent main ledger + present subagent rows still renders: the pill exists
   // to answer "what did this conversation cost", and a conversation whose own

@@ -293,8 +293,13 @@ export interface PricebookView {
   currency: Currency
   /** The newest snapshot; null before the first successful refresh. */
   current: PricebookSnapshot | null
-  /** Snapshot history, newest last (capped at the configured limit). */
-  snapshots: PricebookSnapshot[]
+  /**
+   * Snapshot history, newest last (capped at the configured limit). Optional
+   * because the served view omits it: each snapshot carries the full model
+   * table, so the capped history runs to megabytes and the polled route would
+   * ship all of it every minute.
+   */
+  snapshots?: PricebookSnapshot[]
   /** Manual overrides, keyed by canonical model key. */
   overrides: Record<string, ModelPrice>
   /** OpenRouter id → canonical key aliases. */
@@ -440,19 +445,24 @@ export interface SubagentCost {
   sessionId: string
   /**
    * The durable direct parent: the root conversation for a top-level
-   * subagent, or another subagent for a nested delegation. Absent only for a
-   * row the runtime ownership fallback discovered.
+   * subagent, or another subagent for a nested delegation.
    */
   parentId?: string
   /**
    * Edge distance from the requested conversation (direct children are `1`),
-   * as recorded by the durable session lineage. `-1` marks a row discovered
-   * through the live agent registry, whose runtime relation states no
-   * root-relative distance.
+   * as recorded by the durable session lineage. A row discovered through the
+   * live agent registry fallback carries the same distance, computed from the
+   * durable `parentSession` chain.
    */
   depth: number
   /** The child's durable creation label, when its descriptor carries one. */
   label?: string
+  /**
+   * Whether the child's Agent is inside a turn right now. The browser polls
+   * the route faster while any row is active, so running subagents show up
+   * within seconds instead of on the next idle-minute poll.
+   */
+  active?: boolean
   /** The subagent's anchored totals (no ledger yet → the row is omitted). */
   totals: SessionCostTotals
 }
@@ -467,7 +477,7 @@ export interface SessionCostCoordinates {
 
 /**
  * The `sessionCostIndex` projection value: durable assistant-message id →
- * ledger coordinates. DSH 0.1.5 hands the per-reply action slot only the
+ * ledger coordinates. The per-reply action slot receives only the
  * finalized message id while the anchored ledgers are keyed by (turn, step);
  * this index bridges the two without recomputing any price.
  */
@@ -480,7 +490,7 @@ export interface SessionCostIndex {
 export interface ConversationCostResponse {
   /** Latest balance snapshot; null before the first successful fetch. */
   balance: BalanceSnapshot | null
-  /** The pricebook view: current snapshot, history, and configuration. */
+  /** The pricebook view: current snapshot and configuration (no history). */
   pricebook: PricebookView
   /** Descendant subagent sessions of the requested session, with their totals. */
   subagents: SubagentCost[]

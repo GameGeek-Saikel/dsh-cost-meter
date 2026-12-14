@@ -1,10 +1,10 @@
 /**
- * Durable-tree aggregation against a REAL DSH session store and projection
- * registry: the deployment shape that matters. Sessions are created exactly
- * as the runtime creates subagents (header metadata with `parentSession`,
- * `origin: 'subagent'`, `delegationDepth`, plus the durable
- * `subagent/descriptor` event), and the tree is enumerated through the same
- * `parentSession` lineage the product's own `listDescendants` walks.
+ * Durable-tree aggregation against a REAL DSH session store, session data
+ * provider, and projection registry: the deployment shape that matters.
+ * Sessions are created exactly as the runtime creates subagents (header
+ * metadata with `parentSession`, `origin: 'subagent'`, `delegationDepth`, plus
+ * the durable `subagent/descriptor` event), and the tree is enumerated through
+ * the same `parentSession` lineage the product's own `listDescendants` walks.
  *
  * This is the regression the live agent-registry walk missed: nested
  * delegation (a subagent that delegates again) and children that already
@@ -16,10 +16,27 @@
 
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { SessionId, SessionStore } from '@deepseek-ai/dsh-session'
+import { checkSessionLog, SessionId } from '@deepseek-ai/dsh-session'
+import { ReadonlyArraySessionData, type ReadonlySessionData } from '@deepseek-ai/dsh-session-data'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
+import { SessionStore } from '@deepseek-ai/dsh-session-store'
+import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import type { SubagentDescendantListEntry } from '@deepseek-ai/dsh-subagent'
-import { collectSubagentCosts, sumTotals, type SubagentSessionsService, type SubagentTreeService } from '../src/subagent-cost.ts'
+
+declare module '@deepseek-ai/dsh-session/types' {
+  interface SessionEventMap {
+    /** Test-local usage event the probe ledger folds. */
+    'probe/usage': { input: number; output: number }
+  }
+}
+
+import {
+  collectSubagentCosts,
+  sumTotals,
+  type SubagentSessionDataService,
+  type SubagentSessionsService,
+  type SubagentTreeService,
+} from '../src/subagent-cost.ts'
 import type { SessionCostTotals } from '../src/types.ts'
 
 /** The probe ledger's fixed per-token prices (CNY). */
@@ -63,23 +80,31 @@ function probeLedgerProjection() {
   }
 }
 
-/** Build a context with the real session store, projection registry, and probe ledger. */
-function makeRuntime() {
+/** Build a context with the memory session data provider, the real store, and the probe ledger. */
+async function makeRuntime() {
   const ctx = new Context()
+  new MemorySessionDataService(ctx)
   const sessions = new SessionStore(ctx)
   const projections = new SessionProjectionRegistry(ctx)
   // The registry types its keys through the DSH module augmentation; the probe
   // registers a test-local key, so the cast is deliberate.
-  projections.register(probeLedgerProjection() as never)
+  await projections.register(probeLedgerProjection() as never)
   return { ctx, sessions, projections }
 }
 
 /** Create a subagent session the way the runtime's continuation manager does. */
-function createChild(sessions: SessionStore, id: string, parentSession: string | { toString(): string }, delegationDepth: number, label?: string) {
+async function createChild(
+  ctx: Context,
+  id: string,
+  parentSession: string | { toString(): string },
+  delegationDepth: number,
+  label?: string,
+) {
   // Headers must be lossless JSON: a branded SessionId VALUE is a class
   // instance, so the parent reference is always the plain string.
   const parent = typeof parentSession === 'string' ? parentSession : String(parentSession)
-  const session = sessions.create(SessionId(id), {
+  const session = await createLiveSession(ctx, {
+    id: SessionId(id),
     meta: {
       parentSession: SessionId(parent),
       origin: 'subagent',
@@ -96,7 +121,6 @@ function createChild(sessions: SessionStore, id: string, parentSession: string |
  * keyed by session id, so reusing ids across tests would serve a fold computed
  * by an earlier test.
  */
-/** The root conversation id for this run (each test owns its own store). */
 let idCounter = 0
 function uniqueId(base: string): string {
   idCounter += 1
@@ -152,18 +176,25 @@ function durableTree(sessions: SessionStore): SubagentTreeService {
   }
 }
 
-/** A stored-log reader over the sessions this test created (the cold seam). */
-function storedLogs(sessions: SessionStore) {
-  const byId = new Map(sessions.list().map(session => [String(session.id), session]))
+/**
+ * The cold seam: each stored Session is opened as independent read-only data,
+ * the same shape a read-mode `ctx.sessionData.open` hands the aggregation.
+ */
+async function storedData(ctx: Context, sessions: SessionStore): Promise<SubagentSessionDataService> {
+  const byId = new Map<string, ReadonlySessionData>()
+  for (const session of sessions.list()) {
+    const header = session.header
+    const events = await session.readEvents()
+    byId.set(String(session.id), new ReadonlyArraySessionData(
+      checkSessionLog(header.id, header, events, session.inheritedEventCount, 'snapshot'),
+      ctx.sessionData,
+    ))
+  }
   return {
-    readSession: async (sessionId: string) => {
-      const session = byId.get(sessionId)
-      if (session === undefined) throw new Error(`no stored session ${sessionId}`)
-      return {
-        session: session.header,
-        inheritedEventCount: session.inheritedEventCount,
-        events: [...session.snapshotEvents()],
-      }
+    open: async (id: string) => {
+      const data = byId.get(id)
+      if (data === undefined) throw new Error(`no stored session ${id}`)
+      return data
     },
   }
 }
@@ -175,11 +206,11 @@ function noLiveSessions(): SubagentSessionsService {
 
 describe('collectSubagentCosts against a real session store + projection registry', () => {
   it('sums a nested delegation chain at every depth', async () => {
-    const { sessions, projections } = makeRuntime()
-    sessions.create(SessionId(rootId), { meta: { isSeeded: false } })
-    const child = createChild(sessions, uniqueId('child'), rootId, 1)
-    const grandchild = createChild(sessions, uniqueId('grandchild'), String(child.id), 2)
-    const great = createChild(sessions, uniqueId('great'), String(grandchild.id), 3)
+    const { ctx, sessions, projections } = await makeRuntime()
+    await createLiveSession(ctx, { id: SessionId(rootId), meta: { isSeeded: false } })
+    const child = await createChild(ctx, uniqueId('child'), rootId, 1)
+    const grandchild = await createChild(ctx, uniqueId('grandchild'), String(child.id), 2)
+    const great = await createChild(ctx, uniqueId('great'), String(grandchild.id), 3)
     child.append('probe/usage', { input: 1000, output: 100 })
     grandchild.append('probe/usage', { input: 2000, output: 200 })
     great.append('probe/usage', { input: 3000, output: 300 })
@@ -201,9 +232,9 @@ describe('collectSubagentCosts against a real session store + projection registr
   })
 
   it('counts a settled child whose Agent is no longer live (no agents service at all)', async () => {
-    const { sessions, projections } = makeRuntime()
-    sessions.create(SessionId(rootId), { meta: { isSeeded: false } })
-    const settled = createChild(sessions, uniqueId('settled'), rootId, 1, 'probe child')
+    const { ctx, sessions, projections } = await makeRuntime()
+    await createLiveSession(ctx, { id: SessionId(rootId), meta: { isSeeded: false } })
+    const settled = await createChild(ctx, uniqueId('settled'), rootId, 1, 'probe child')
     settled.append('probe/usage', { input: 500, output: 50 })
 
     const result = await collectSubagentCosts(
@@ -220,11 +251,11 @@ describe('collectSubagentCosts against a real session store + projection registr
   })
 
   it('ignores an ordinary session and reports nothing for a conversation without subagents', async () => {
-    const { sessions, projections } = makeRuntime()
-    const root = sessions.create(SessionId(rootId), { meta: { isSeeded: false } })
+    const { ctx, sessions, projections } = await makeRuntime()
+    const root = await createLiveSession(ctx, { id: SessionId(rootId), meta: { isSeeded: false } })
     root.append('probe/usage', { input: 100, output: 10 })
     // A sibling conversation in the same store must never join the totals.
-    const sibling = sessions.create(SessionId('sibling'), { meta: { isSeeded: false } })
+    const sibling = await createLiveSession(ctx, { id: SessionId('sibling'), meta: { isSeeded: false } })
     sibling.append('probe/usage', { input: 777, output: 77 })
 
     const result = await collectSubagentCosts(
@@ -239,9 +270,9 @@ describe('collectSubagentCosts against a real session store + projection registr
   })
 
   it('serves a child that never used a model as an explicit zero row', async () => {
-    const { sessions, projections } = makeRuntime()
-    sessions.create(SessionId(rootId), { meta: { isSeeded: false } })
-    const empty = createChild(sessions, uniqueId('empty-child'), rootId, 1)
+    const { ctx, sessions, projections } = await makeRuntime()
+    await createLiveSession(ctx, { id: SessionId(rootId), meta: { isSeeded: false } })
+    const empty = await createChild(ctx, uniqueId('empty-child'), rootId, 1)
 
     const result = await collectSubagentCosts(
       rootId,
@@ -257,9 +288,9 @@ describe('collectSubagentCosts against a real session store + projection registr
   })
 
   it('reads the currency-specific ledger key', async () => {
-    const { sessions, projections } = makeRuntime()
-    sessions.create(SessionId(rootId), { meta: { isSeeded: false } })
-    const child = createChild(sessions, uniqueId('child'), rootId, 1)
+    const { ctx, sessions, projections } = await makeRuntime()
+    await createLiveSession(ctx, { id: SessionId(rootId), meta: { isSeeded: false } })
+    const child = await createChild(ctx, uniqueId('child'), rootId, 1)
     child.append('probe/usage', { input: 1000, output: 100 })
 
     const store = sessions as unknown as SubagentSessionsService
@@ -271,12 +302,12 @@ describe('collectSubagentCosts against a real session store + projection registr
   })
 
   it('walks the tree without a lower bound on the number of delegations', async () => {
-    const { sessions, projections } = makeRuntime()
-    sessions.create(SessionId(rootId), { meta: { isSeeded: false } })
+    const { ctx, sessions, projections } = await makeRuntime()
+    await createLiveSession(ctx, { id: SessionId(rootId), meta: { isSeeded: false } })
     let parent = rootId
     for (let depth = 1; depth <= 6; depth += 1) {
       const id = `level-${depth}`
-      const session = createChild(sessions, id, parent, depth)
+      const session = await createChild(ctx, id, parent, depth)
       session.append('probe/usage', { input: 1000, output: 0 })
       parent = id
     }
@@ -297,11 +328,11 @@ describe('collectSubagentCosts against a real session store + projection registr
 
 describe('collectSubagentCosts cold path (restarted host, no live sessions)', () => {
   it('folds every stored child from its persisted log at every depth', async () => {
-    const { sessions, projections } = makeRuntime()
-    sessions.create(SessionId(rootId), { meta: { isSeeded: false } })
-    const child = createChild(sessions, uniqueId('child'), rootId, 1)
-    const grandchild = createChild(sessions, uniqueId('grandchild'), String(child.id), 2)
-    const great = createChild(sessions, uniqueId('great'), String(grandchild.id), 3)
+    const { ctx, sessions, projections } = await makeRuntime()
+    await createLiveSession(ctx, { id: SessionId(rootId), meta: { isSeeded: false } })
+    const child = await createChild(ctx, uniqueId('child'), rootId, 1)
+    const grandchild = await createChild(ctx, uniqueId('grandchild'), String(child.id), 2)
+    const great = await createChild(ctx, uniqueId('great'), String(grandchild.id), 3)
     child.append('probe/usage', { input: 1000, output: 100 })
     grandchild.append('probe/usage', { input: 2000, output: 200 })
     great.append('probe/usage', { input: 3000, output: 300 })
@@ -315,7 +346,7 @@ describe('collectSubagentCosts cold path (restarted host, no live sessions)', ()
       projections,
       'sessionCost',
       durableTree(sessions),
-      storedLogs(sessions),
+      await storedData(ctx, sessions),
     )
 
     expect(result.map(entry => entry.sessionId).sort()).toEqual([String(child.id), String(grandchild.id), String(great.id)].sort())
@@ -323,10 +354,11 @@ describe('collectSubagentCosts cold path (restarted host, no live sessions)', ()
     expect(sumTotals(result.map(entry => entry.totals)).cost).toBeCloseTo(7.2)
   })
 
-  it('reports nothing when the cold seam is absent (no query service)', async () => {
-    const { sessions, projections } = makeRuntime()
-    sessions.create(SessionId(rootId), { meta: { isSeeded: false } })
-    createChild(sessions, uniqueId('child'), rootId, 1).append('probe/usage', { input: 1000, output: 100 })
+  it('reports nothing when the cold seam is absent (no session data provider)', async () => {
+    const { ctx, sessions, projections } = await makeRuntime()
+    await createLiveSession(ctx, { id: SessionId(rootId), meta: { isSeeded: false } })
+    const child = await createChild(ctx, uniqueId('child'), rootId, 1)
+    child.append('probe/usage', { input: 1000, output: 100 })
 
     const result = await collectSubagentCosts(
       rootId,
@@ -340,13 +372,13 @@ describe('collectSubagentCosts cold path (restarted host, no live sessions)', ()
   })
 
   it('contains one unreadable child log without hiding the others', async () => {
-    const { sessions, projections } = makeRuntime()
-    sessions.create(SessionId(rootId), { meta: { isSeeded: false } })
+    const { ctx, sessions, projections } = await makeRuntime()
+    await createLiveSession(ctx, { id: SessionId(rootId), meta: { isSeeded: false } })
     const brokenId = uniqueId('broken')
-    createChild(sessions, brokenId, rootId, 1).append('probe/usage', { input: 1000, output: 100 })
-    const fine = createChild(sessions, uniqueId('fine'), rootId, 1)
+    await createChild(ctx, brokenId, rootId, 1).then(session => session.append('probe/usage', { input: 1000, output: 100 }))
+    const fine = await createChild(ctx, uniqueId('fine'), rootId, 1)
     fine.append('probe/usage', { input: 500, output: 50 })
-    const logs = storedLogs(sessions)
+    const seam = await storedData(ctx, sessions)
 
     const result = await collectSubagentCosts(
       rootId,
@@ -356,9 +388,9 @@ describe('collectSubagentCosts cold path (restarted host, no live sessions)', ()
       'sessionCost',
       durableTree(sessions),
       {
-        readSession: async (id: string) => {
+        open: async (id: string) => {
           if (id === brokenId) throw new Error('log pruned')
-          return logs.readSession(id)
+          return seam.open(id, { mode: 'read' })
         },
       },
     )
@@ -367,9 +399,9 @@ describe('collectSubagentCosts cold path (restarted host, no live sessions)', ()
   })
 
   it('serves a stored child with no model usage as an explicit zero row', async () => {
-    const { sessions, projections } = makeRuntime()
-    sessions.create(SessionId(rootId), { meta: { isSeeded: false } })
-    const idle = createChild(sessions, uniqueId('idle-child'), rootId, 1)
+    const { ctx, sessions, projections } = await makeRuntime()
+    await createLiveSession(ctx, { id: SessionId(rootId), meta: { isSeeded: false } })
+    const idle = await createChild(ctx, uniqueId('idle-child'), rootId, 1)
 
     const result = await collectSubagentCosts(
       rootId,
@@ -378,7 +410,7 @@ describe('collectSubagentCosts cold path (restarted host, no live sessions)', ()
       projections,
       'sessionCost',
       durableTree(sessions),
-      storedLogs(sessions),
+      await storedData(ctx, sessions),
     )
     expect(result.map(entry => entry.sessionId)).toEqual([String(idle.id)])
     expect(result[0]?.totals.cost).toBe(0)
