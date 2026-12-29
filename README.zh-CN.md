@@ -24,7 +24,7 @@
 npx @deepseek-ai/dsh plugin --profile web add @gamegeek-saikel/dsh-cost-meter
 ```
 
-上面装的是 npm 的 `latest` 标签，它跟随当前 DSH 发布线。本插件与 DSH 使用同样的三条 npm 通道（`latest`、`next`、`alpha`），而每个构建只能在它对应的那条 DSH 发布线上运行，因此请按你的运行时选择通道：
+上面装的是 npm 的 `latest` 标签，它跟随当前 DSH 发布线。本插件与 DSH 使用同样的三条 npm 通道（`latest`、`next`、`alpha`）。本发布线同时支持 DSH 0.4.0-rc.2 与 0.4.1-alpha.1，因此任一通道都能装入这两条运行时；请按发布节奏选择通道：
 
 | npm dist-tag | 对应 | 安装命令 |
 | --- | --- | --- |
@@ -40,7 +40,7 @@ npx @deepseek-ai/dsh plugin --profile web add @gamegeek-saikel/dsh-cost-meter
 npx @deepseek-ai/dsh web
 ```
 
-如果已全局安装 DSH CLI，也可以使用 `dsh` 代替 `npx @deepseek-ai/dsh`。安装到其他 profile 时，把 `web` 替换成你的 profile 名称即可。每个已发布版本都声明并已验证兼容上表所列对应通道的 DSH 发布线。bundle 以 `engines.dsh` 声明 `^0.4.0-rc.2`、以 `engines.node` 声明 DSH 0.4 的运行时范围 `^24.22.3 || >=26.13.1`；开发使用 pnpm `11.7.0`。
+如果已全局安装 DSH CLI，也可以使用 `dsh` 代替 `npx @deepseek-ai/dsh`。安装到其他 profile 时，把 `web` 替换成你的 profile 名称即可。每个已发布版本都声明并已验证兼容它所标注的 DSH 运行时范围。bundle 以 `engines.dsh` 声明 `^0.4.0-rc.2 || ^0.4.1-alpha.1`、以 `engines.node` 声明 DSH 0.4 的运行时范围 `^24.22.3 || >=26.13.1`；开发使用 pnpm `11.7.0`。
 
 ## 概述
 
