@@ -24,7 +24,7 @@ Install it into a web profile with the official DSH CLI (via npx — no global i
 npx @deepseek-ai/dsh plugin --profile web add @gamegeek-saikel/dsh-cost-meter
 ```
 
-That installs the npm `latest` tag, which tracks the current DSH release line. This plugin publishes on the same three npm channels (`latest`, `next`, `alpha`) DSH itself uses, and a build only runs on the DSH line it was built for, so install the channel that matches your runtime:
+That installs the npm `latest` tag, which tracks the current DSH release line. This plugin publishes on the same three npm channels (`latest`, `next`, `alpha`) DSH itself uses. This release line supports both DSH 0.4.0-rc.2 and 0.4.1-alpha.1, so any channel installs on either runtime; pick the channel by release cadence:
 
 | npm dist-tag | Tracks | Install command |
 | --- | --- | --- |
@@ -40,7 +40,7 @@ Then start the harness:
 npx @deepseek-ai/dsh web
 ```
 
-If you have the DSH CLI installed globally, you can also use `dsh` instead of `npx @deepseek-ai/dsh`. To install into another profile, replace `web` with your profile name. Each published version declares and is verified against the DSH line its channel names above. The bundle declares `engines.dsh` `^0.4.1-alpha.1` and `engines.node` `^24.22.3 || >=26.13.1`, the DSH 0.4 runtime range; development uses pnpm `11.7.0`.
+If you have the DSH CLI installed globally, you can also use `dsh` instead of `npx @deepseek-ai/dsh`. To install into another profile, replace `web` with your profile name. Each published version declares the DSH runtime range it was verified against. The bundle declares `engines.dsh` `^0.4.0-rc.2 || ^0.4.1-alpha.1` and `engines.node` `^24.22.3 || >=26.13.1`, the DSH 0.4 runtime range; development uses pnpm `11.7.0`.
 
 ## Overview
 
